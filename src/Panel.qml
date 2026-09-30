@@ -4,8 +4,8 @@ import qs.Commons
 import qs.Ui
 import "Model.js" as Model
 
-// FPL Radar panel: tabbed views (Team / Prices / Insights / Plan) plus a
-// Settings page behind the gear button. Renders only what Model.js hands
+// FPL Radar panel: tabbed views (Team / Squad / Prices / Insights / Plan)
+// plus a Settings page behind the gear button. Renders only what Model.js
 // it — no aggregation logic, no network calls here.
 //
 // Reactivity note: QML evaluates a binding ONCE unless it references a
@@ -50,6 +50,23 @@ Panel {
         running: opened
         repeat: true
         onTriggered: Model.refreshAll()
+    }
+
+    // FDR 1-5 buckets → colour. Green→red is the universal fixture-difficulty
+    // convention (and the one place this panel leaves the theme palette), so
+    // a glance reads the same way it does on the FPL site.
+    function fdrColor(bucket) {
+        if (bucket <= 2) return "#3fb950"
+        if (bucket === 3) return root.dimForeground
+        if (bucket === 4) return "#f0883e"
+        return "#e74c3c"
+    }
+
+    function fdrWord(bucket) {
+        if (bucket <= 2) return "easy"
+        if (bucket === 3) return "mid"
+        if (bucket === 4) return "hard"
+        return "very hard"
     }
 
     // Push shell.json-backed widget settings into Model on open / change,
@@ -149,6 +166,11 @@ Panel {
                 text: "Team"
                 selected: root.view === "team"
                 onClicked: root.view = "team"
+            }
+            Button {
+                text: "Squad"
+                selected: root.view === "squad"
+                onClicked: root.view = "squad"
             }
             Button {
                 text: "Prices"
@@ -469,6 +491,169 @@ Panel {
                             font.pixelSize: Style.font.bodySmall
                             wrapMode: Text.WordWrap
                             width: parent.width
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Squad view: the decision screen. Per-player points, value,
+        //      elite consensus and next-fixture difficulty, so a transfer
+        //      or captaincy call can be made without leaving the panel.
+        Column {
+            visible: root.view === "squad"
+            spacing: Style.space(6)
+            width: parent.width
+            Item {
+                width: parent.width
+                height: Math.max(squadHeader.implicitHeight, squadMeta.implicitHeight)
+                PanelSectionHeader {
+                    id: squadHeader
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Your Squad"
+                    foreground: root.contentForeground
+                    fontFamily: root.contentFontFamily
+                }
+                Text {
+                    id: squadMeta
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: Model.squadState(root.tick) === "ready" ? "GW " + Model.analysisGameweek(root.tick) : ""
+                    color: root.dimForeground
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+                }
+            }
+            Text {
+                visible: Model.squadState(root.tick) === "need-id"
+                textFormat: Text.PlainText
+                text: "Set your Team ID in Settings (gear) to see your squad."
+                color: root.dimForeground
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.body
+                wrapMode: Text.WordWrap
+                width: parent.width
+            }
+            Text {
+                visible: Model.squadState(root.tick) === "loading"
+                textFormat: Text.PlainText
+                text: "Loading your squad…"
+                color: root.dimForeground
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.body
+            }
+            // Captaincy: the highest-leverage call of the week, stated once.
+            Rectangle {
+                visible: Model.captainCall(root.tick).yourCaptain !== null
+                width: parent.width
+                height: captainInner.height + Style.space(12)
+                color: "transparent"
+                border.color: root.dimForeground
+                border.width: 1
+                radius: Style.cornerRadius
+                Column {
+                    id: captainInner
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: Style.space(10)
+                    anchors.rightMargin: Style.space(10)
+                    spacing: 2
+                    Text {
+                        textFormat: Text.PlainText
+                        text: "Captain call"
+                        color: root.dimForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.caption
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        text: Model.captainCall(root.tick).verdict
+                        color: root.contentForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        text: (Model.captainCall(root.tick).yourPct !== null ? "Your captain sits at " + Model.captainCall(root.tick).yourPct + "% of sampled elites. " : "") +
+                              (Model.captainCall(root.tick).leaderPct !== null ? "Consensus leader: " + Model.captainCall(root.tick).leaderPct + "%." : "")
+                        color: root.dimForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+                }
+            }
+            Repeater {
+                model: Model.squadRows(root.tick)
+                delegate: Column {
+                    spacing: 1
+                    width: contentScroll.width
+                    opacity: modelData.isStarter ? 1.0 : 0.6
+                    Item {
+                        width: parent.width
+                        height: Math.max(nameRow.implicitHeight, ptsValue.implicitHeight)
+                        Text {
+                            id: nameRow
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: (modelData.isCaptain ? "(C) " : (modelData.isVice ? "(VC) " : "")) + modelData.playerName + (modelData.multiplier > 1 ? " ×" + modelData.multiplier : "") + "  " + modelData.position + " · " + modelData.team
+                            color: root.contentForeground
+                            font.family: root.contentFontFamily
+                            font.pixelSize: Style.font.body
+                            font.bold: modelData.isCaptain
+                        }
+                        Text {
+                            id: ptsValue
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: (modelData.pts !== null ? modelData.pts + " pts" : "—")
+                            color: modelData.pts !== null && modelData.pts >= 8 ? "#3fb950" : root.contentForeground
+                            font.family: root.contentFontFamily
+                            font.pixelSize: Style.font.body
+                            font.bold: true
+                        }
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        text: modelData.cost + " · " + modelData.ppg + " pts/£m" +
+                              (modelData.differential !== null ? " · elites " + modelData.elitePct + "% vs " + modelData.globalPct + "% global" : "") +
+                              (modelData.xgi !== null && modelData.xgi > 0 ? " · xGI " + modelData.xgi : "") +
+                              (modelData.dreamteam ? " · dream team" : "")
+                        color: root.dimForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+                    Row {
+                        spacing: Style.space(4)
+                        Repeater {
+                            model: modelData.run
+                            delegate: Rectangle {
+                                width: runLabel.implicitWidth + Style.space(8)
+                                height: Style.space(16)
+                                radius: 3
+                                color: "transparent"
+                                border.color: root.fdrColor(modelData.bucket)
+                                Text {
+                                    id: runLabel
+                                    anchors.centerIn: parent
+                                    textFormat: Text.PlainText
+                                    text: modelData.opp + " " + (modelData.home ? "H" : "A") + " " + modelData.bucket
+                                    color: root.fdrColor(modelData.bucket)
+                                    font.family: root.contentFontFamily
+                                    font.pixelSize: Style.font.caption
+                                }
+                            }
                         }
                     }
                 }
@@ -895,6 +1080,95 @@ Panel {
                 }
             }
             PanelSectionHeader {
+                text: "Transfer Ideas"
+                foreground: root.contentForeground
+                fontFamily: root.contentFontFamily
+            }
+            Text {
+                visible: Model.squadState(root.tick) !== "ready"
+                textFormat: Text.PlainText
+                text: "Set your Team ID to compare your squad against the market."
+                color: root.dimForeground
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.body
+                wrapMode: Text.WordWrap
+                width: parent.width
+            }
+            Text {
+                visible: Model.squadState(root.tick) === "ready" && Model.transferIdeas(root.tick).sells.length === 0 && Model.transferIdeas(root.tick).buys.length === 0
+                textFormat: Text.PlainText
+                text: "No obvious moves — nothing in your squad is flagged and no clear value upgrade stands out."
+                color: root.dimForeground
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.body
+                wrapMode: Text.WordWrap
+                width: parent.width
+            }
+            Text {
+                visible: Model.transferIdeas(root.tick).sells.length > 0
+                textFormat: Text.PlainText
+                text: "Consider selling"
+                color: root.dimForeground
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+            }
+            Repeater {
+                model: Model.transferIdeas(root.tick).sells
+                delegate: Column {
+                    spacing: 1
+                    width: contentScroll.width
+                    Text {
+                        textFormat: Text.PlainText
+                        text: modelData.playerName + " (" + modelData.position + " · " + modelData.team + ") " + modelData.cost
+                        color: root.contentForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.body
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        text: modelData.reason
+                        color: root.dimForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+                }
+            }
+            Text {
+                visible: Model.transferIdeas(root.tick).buys.length > 0
+                textFormat: Text.PlainText
+                text: "Value targets (short in this position)"
+                color: root.dimForeground
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+            }
+            Repeater {
+                model: Model.transferIdeas(root.tick).buys
+                delegate: Column {
+                    spacing: 1
+                    width: contentScroll.width
+                    Text {
+                        textFormat: Text.PlainText
+                        text: modelData.playerName + " (" + modelData.position + " · " + modelData.team + ") " + modelData.cost
+                        color: root.contentForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.body
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        text: modelData.reason
+                        color: root.dimForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+                }
+            }
+            PanelSectionHeader {
                 text: "Blank & Double Gameweeks"
                 foreground: root.contentForeground
                 fontFamily: root.contentFontFamily
@@ -916,6 +1190,47 @@ Panel {
                 font.pixelSize: Style.font.body
                 wrapMode: Text.WordWrap
                 width: parent.width
+            }
+            // Chip timing, derived from the doubles you actually own players in.
+            Rectangle {
+                visible: Model.chipAdvice(root.tick).benchBoost !== null || Model.chipAdvice(root.tick).tripleCaptain !== null
+                width: parent.width
+                height: chipAdviceInner.height + Style.space(12)
+                color: "transparent"
+                border.color: Color.accent
+                border.width: 1
+                radius: Style.cornerRadius
+                Column {
+                    id: chipAdviceInner
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: Style.space(10)
+                    anchors.rightMargin: Style.space(10)
+                    spacing: 2
+                    Text {
+                        textFormat: Text.PlainText
+                        text: "Chip window"
+                        color: root.dimForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.caption
+                    }
+                    Text {
+                        textFormat: Text.PlainText
+                        text: (Model.chipAdvice(root.tick).benchBoost !== null
+                              ? "Bench Boost / Triple Captain look strongest in GW" + Model.chipAdvice(root.tick).benchBoost.gw + " (" + Model.chipAdvice(root.tick).benchBoost.teams + " of your teams play twice). "
+                              : "") +
+                              (Model.chipAdvice(root.tick).tripleCaptain !== null && Model.chipAdvice(root.tick).tripleCaptain.gw !== Model.chipAdvice(root.tick).benchBoost.gw
+                              ? "Triple Captain also favours GW" + Model.chipAdvice(root.tick).tripleCaptain.gw + "."
+                              : "")
+                        color: root.contentForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.body
+                        font.bold: true
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+                }
             }
             Repeater {
                 model: Model.fixturePlan(root.tick)
