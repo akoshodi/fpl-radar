@@ -665,7 +665,8 @@ function squadRows() {
         _fixturesData(),
         eliteOwnershipByElement(),
         state.cache.bootstrapStaticPrev ? state.cache.bootstrapStaticPrev.data : null,
-        state.form
+        state.form,
+        displayGameweek()
     )
 }
 

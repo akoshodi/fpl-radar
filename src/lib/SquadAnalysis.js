@@ -71,8 +71,8 @@ function _fdrBucket(v) {
 // ---------------------------------------------------------------- squad rows
 
 // bootstrap, ownPicks, live ({gameweek, rows}), fixtures, eliteByElement,
-// prevBootstrap (for price moves), form ({id: [{gw, pts, ...}]})
-function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBootstrap, form) {
+// prevBootstrap (for price moves), form ({id: [{gw, pts, ...}]}), fromGw
+function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBootstrap, form, fromGw) {
     var rows = []
     if (!bootstrap || !ownPicks || !ownPicks.picks) return rows
     var els = _indexElements(bootstrap)
@@ -81,6 +81,9 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
     var liveById = _liveById(live)
     var elapsed = _elapsedGameweeks(bootstrap)
     var formHistory = form || {}
+    // One fixture-run per distinct team, shared by every player from it:
+    // the panel redraws every second, so this must not be per-player work.
+    var runMemo = {}
 
     for (var i = 0; i < ownPicks.picks.length; i++) {
         var pick = ownPicks.picks[i]
@@ -97,11 +100,15 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
         var globalPct = parseFloat(el.selected_by_percent) || 0
         var mult = Number(pick.multiplier || 0)
         var pts = liveRow ? liveRow.pts : _lastKnownPoints(series)
+        if (runMemo[el.team] === undefined) {
+            runMemo[el.team] = fixtureRun(bootstrap, fixtures, el.team, fromGw, 4)
+        }
 
         rows.push({
             element: pick.element,
             playerName: el.web_name,
             team: team.short_name || "",
+            teamId: el.team,
             position: POS_NAME[el.position] || "MID",
             isStarter: Number(pick.position || 0) <= 11,
             isCaptain: !!pick.is_captain,
@@ -119,6 +126,7 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
             totalPoints: Number(el.total_points || 0),
             ppg: Math.round(ppg * 100) / 100,
             formSeries: series.map(function (f) { return f.pts }),
+            run: runMemo[el.team],
             elitePct: elitePct,
             globalPct: Math.round(globalPct * 10) / 10,
             differential: elitePct === null ? null : Math.round((elitePct - globalPct) * 10) / 10,
