@@ -4,7 +4,6 @@ import Quickshell.Io
 import qs.Commons
 import qs.Ui
 import "Model.js" as Model
-
 // Always-visible bar widget: live points + deadline countdown.
 // Keeps the Phase-1 contract (no network calls here — only bindings to
 // Model.js cached state plus two local Timers): a 1s tick that just
@@ -77,7 +76,67 @@ BarWidget {
     onSettingsChanged: injectPanel()
 
     Component.onCompleted: {
+        Model.setStorage({
+            load: function () { return stateFile.exists() ? stateFile.text() : null },
+            save: function (json) { root.writeState(json) }
+        })
         Model.init()
+    }
+
+    // Disk snapshot: one small JSON file so a shell restart doesn't redo
+    // the whole pipeline (~N sequential per-manager requests included).
+    // FileView is the first-party mechanism (agents/clipboard/notifications
+    // all persist this way).
+    //
+    // Order matters: restore BEFORE refreshing, so a snapshot that is
+    // still inside its TTL suppresses the refetch entirely and the panel
+    // paints instantly — offline included. lastWritten guards the
+    // write → onFileChanged → reload loop; ensureRefreshed() makes the
+    // eventual refresh happen exactly once even if the file never loads.
+    property string lastWritten: ""
+    property bool restoredFromDisk: false
+    property bool refreshStarted: false
+
+    function writeState(json) {
+        if (json === lastWritten) return
+        lastWritten = json
+        stateFile.setText(json)
+    }
+
+    function onStateLoaded(raw) {
+        var json = String(raw || "").trim()
+        if (json !== "" && json !== lastWritten) {
+            lastWritten = json
+            if (Model.restoreSnapshot(json)) restoredFromDisk = true
+        }
+        ensureRefreshed()
+    }
+
+    function ensureRefreshed() {
+        if (refreshStarted) return
+        refreshStarted = true
+        tick++
+        Model.refreshAll()
+    }
+
+    FileView {
+        id: stateFile
+        path: Quickshell.env("XDG_STATE_HOME") + "/omarchy/fpl-radar.json"
+        watchChanges: true
+        atomicWrites: true
+        printErrors: false
+        onLoaded: root.onStateLoaded(text())
+        onLoadFailed: root.ensureRefreshed()
+        onFileChanged: reload()
+    }
+
+    // If the file is missing/unreadable, don't sit idle waiting for a
+    // load that will never come.
+    Timer {
+        interval: 1500
+        running: !root.refreshStarted
+        repeat: false
+        onTriggered: root.ensureRefreshed()
     }
 
     // Cheap 1s countdown tick — local calc only, no network.
