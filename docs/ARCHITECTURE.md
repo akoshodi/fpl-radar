@@ -42,9 +42,33 @@ Two options, both dependency-free:
 1. **Plain JSON file** under the plugin's own data directory (Omarchy plugins get a writable per-plugin config/data path). Read on startup, written after each successful fetch. Simplest option — use this by default.
 2. **Qt Quick `LocalStorage` module** (`QtQuick.LocalStorage`, SQLite under the hood, ships with Qt — no extra install) if the data model grows past what's comfortable as a flat JSON blob (e.g. storing per-gameweek history for trend charts).
 
-Start with (1). Move to (2) only if a feature genuinely needs querying historical data rather than "the latest snapshot."
+**What this plugin actually does (option 1, via `Quickshell.Io` `FileView`).**
+`Model.js` never touches the filesystem: the bar widget wires a `{ load, save }`
+adapter to a `FileView` at
+`$XDG_STATE_HOME/omarchy/fpl-radar.json` (`atomicWrites`, same pattern as the
+first-party agents/clipboard/notifications plugins), and everything written is a
+*slim snapshot* produced by `lib/SlimStore.js`:
 
-Every cached value is stored with a `fetchedAt` timestamp. Consumers compare against the TTLs in `docs/DATA_SOURCES.md` and show a subtle "stale" indicator rather than blocking the UI on a slow/failed request.
+- Every FPL payload is reduced **at ingest** to the fields the plugin actually
+  reads — same array/object shape, far fewer bytes. `bootstrap-static` is ~6MB as
+  served; slimmed it is a small fraction of that, so the file can be rewritten
+  after every successful fetch.
+- The snapshot carries `fetchedAt` per cache slot, so on the next shell start the
+  plugin restores first and only fetches what is **past its TTL**. In practice a
+  restart re-fetches nothing, which matters because the top-manager analysis is
+  ~N sequential per-manager requests — without persistence every login would
+  re-run it and re-hit the FPL API.
+- It also carries a small **accumulated** series: per-player per-gameweek points,
+  BPS and xGI harvested from the live endpoint (see below), so per-player form
+  survives restarts.
+
+Order of operations on startup is deliberate: restore the snapshot, *then*
+`refreshAll()`. A missing or unreadable file must never stall startup, so the
+widget also has a short fallback timer that kicks the refresh anyway.
+
+Every cached value is stored with a `fetchedAt` timestamp. Consumers compare
+against the TTLs in `docs/DATA_SOURCES.md` and show a subtle "stale" indicator
+rather than blocking the UI on a slow/failed request.
 
 ## Refresh scheduling
 

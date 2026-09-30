@@ -23,6 +23,10 @@ An Omarchy plugin (bar widget + panel) that surfaces live FPL points, deadlines,
 | `src/Model.js` | Single source of truth. Owns refresh timers, caching, and exposes plain properties/signals the QML files bind to. |
 | `src/lib/FplApi.js` | Thin fetch wrapper for FPL endpoints listed in `docs/DATA_SOURCES.md`. No business logic here — just requests and JSON parsing. |
 | `src/lib/TopManagerAnalysis.js` | Implements the methodology in `docs/ROADMAP.md#transfer--captain-suggestions-from-top-managers`. Pure functions where possible: given raw picks data in, ranked suggestions out — easy to unit-test by hand with fixture JSON. |
+| `src/lib/SlimStore.js` | Normalises every FPL payload to the fields we read (at ingest) and builds/reads the disk snapshot. Keep `slim*` functions **idempotent** — the snapshot path re-slims cached data. |
+| `src/lib/SquadAnalysis.js` | Squad intelligence: points, value per £m, fixture-run difficulty, transfer shortlist, chip windows, captain call. Pure functions over the slim snapshot. |
+| `src/lib/LineupCheck.js` | Bench/VC safety verdicts (status, chance, blanks, bench cover). |
+| `src/lib/FixturePlanner.js` | Blank/double gameweek windows from the full-season fixture list. |
 
 ## Coding conventions
 
@@ -31,6 +35,11 @@ An Omarchy plugin (bar widget + panel) that surfaces live FPL points, deadlines,
 - All network calls go through `FplApi.js`. Don't inline `XMLHttpRequest` calls elsewhere.
 - All FPL API responses get cached with a timestamp; every consumer checks cache freshness against the TTLs in `docs/DATA_SOURCES.md` before refetching.
 - Prefer small, pure functions in `lib/` files over logic embedded in QML `Component.onCompleted` blocks — easier for a future agent (or human) to reason about and test.
+- **QML gotchas that have bitten us (learn the hard way, don't rediscover them):**
+  - A binding that calls a `Model` getter with **no reactive dependency is evaluated once and never again**. Every Model call in QML must take the panel's `tick` (or another changing property) so it re-evaluates: `Model.squadNews(root.tick)`.
+  - `visible:` does **not** stop a `text:` binding from evaluating. Any text built from a Model getter that can return `null`/empty must still be null-safe, because it will be evaluated while hidden.
+  - `parent.width` inside a `Repeater` delegate is unreliable — bind delegates to an explicit id (e.g. `contentScroll.width`).
+  - **After any plugin update you must run `omarchy restart shell`.** `rescanPlugins` and disable/enable re-instantiate widgets from Qt's in-memory component cache, which is keyed by file URL and never invalidated (the shell's `Qt.clearComponentCache()` call is a no-op — it's C++-only). Without a restart you keep running the old code.
 
 ## Definition of done, per feature
 

@@ -34,23 +34,44 @@ while a gameweek is actually live.
 ## Panel
 
 Tabbed control center — **Team** (gameweek hero card, lineup safety check,
-season strip, squad news), **Prices** (risers/fallers with meters),
-**Insights** (captain consensus, differentials, trend), **Plan** (transfer
-digest vs the elites, chips, blank/double windows), plus a **gear page**
-for settings. Section headers carry right-aligned meta (flag counts, chips
-left, moves). Footer has Refresh and an Open FPL button (your team page, click-only).
+season strip, squad news), **Squad** (your 15 with points, value, elite
+consensus and a colour-coded fixture run), **Prices** (risers/fallers with
+meters), **Insights** (captain consensus, differentials, trend), **Plan**
+(transfer ideas vs the market, chips, blank/double windows), plus a **gear
+page** for settings. Section headers carry right-aligned meta. Footer has
+Refresh and an Open FPL button (your team page, click-only).
 
-- **Settings** — Team ID, League ID, and top-N sample size, saved back to the widget's `shell.json` entry.
-- **Squad News** — injury/doubt/suspension flags for your 15, with captain/vice/bench markers and chance-of-playing % where FPL reports it. Says "All clear" when there is nothing to flag.
-- **Chips** — which of Wildcard, Free Hit, Bench Boost, Triple Captain are still available and which gameweek each used one went in.
+- **Squad tab** — the decision screen. Per player: live/last points, captain
+  and vice multipliers, cost, points per £m (vs your own squad's median),
+  sampled-elite ownership next to global ownership, and the next four fixtures
+  as FDR chips (green = easy 1–2 → red = very hard 5). A captain-call card
+  states whether you're with the elite consensus or differencing.
+- **Transfer ideas** — sells flagged for poor value *relative to your squad*,
+  elite-fading, or a falling price; buys limited to positions you're short in
+  (max 3 per team), ranked by value against fixture difficulty, with a
+  one-line reason each. Advisory, not automatic.
+- **Lineup check** — injured/doubtful/suspended starters, sub-75% chances and
+  blanked teams, with the fit bench player who would cover each (or an
+  explicit "no bench cover").
+- **Squad news** — injury/doubt/suspension flags for your 15, with
+  captain/vice/bench markers and chance-of-playing % where FPL reports it.
+- **Chips** — which of Wildcard, Free Hit, Bench Boost, Triple Captain are
+  still available and which gameweek each used one went in.
 - **Price Watch** — day-over-day price/transfer-delta risers and fallers.
-- **Top Manager Insights** — what the sampled top managers are doing this gameweek: consensus captains, elite differentials (transfer-in candidates), and elites fading (transfer-out candidates among your players). Descriptive signal, not advice — percentages, not a synthetic score.
+- **Blank/double planner** — the next six gameweeks with teams playing zero or
+  twice, plus a chip-window suggestion for the doubles you own players in.
+- **Transfer digest** — your current-gameweek moves judged against the sampled
+  elite ownership (ahead of / against consensus), thresholds stated raw.
+- **Top Manager Insights** — what the sampled top managers are doing this
+  gameweek: consensus captains, elite differentials (transfer-in candidates),
+  and elites fading (transfer-out candidates among your players). Descriptive
+  signal, not advice — percentages, not a synthetic score.
 
 Click a section's Save & refresh after changing settings. `Esc` closes,
 `Tab` moves to the neighboring bar panel. Tabs are keybindable in Hyprland:
 
 ```
-omarchy-shell akoshodi.fplradar tab <team|prices|insights|settings>
+omarchy-shell akoshodi.fplradar tab <team|squad|prices|insights|plan|settings>
 ```
 
 ## Settings
@@ -81,24 +102,38 @@ All data comes from the public, unauthenticated FPL API
 
 | Endpoint | Used for | Refreshes at most |
 |---|---|---|
-| `/bootstrap-static/` | Players, deadlines, ownership, prices | Every 6 hours |
+| `/bootstrap-static/` | Players, deadlines, ownership, prices, team strength (FDR) | Every 6 hours |
 | `/entry/{id}/event/{gw}/picks/` | Your squad + confirmed points | Every hour |
-| `/event/{gw}/live/` | Live bonus/points ticker | Every 60s, only while a gameweek is live |
-| `/entry/{id}/history/` | Chip usage | Every hour |
+| `/event/{gw}/live/` | Live points **plus** per-player xG/xA/xGI, ICT and BPS | Every 60s, only while a gameweek is live |
+| `/entry/{id}/history/` | Chips, per-gameweek points and rank | Every hour |
+| `/entry/{id}/transfers/` | This week's transfers, judged against the elite sample | Every hour |
+| `/fixtures/` | Fixture runs, FDR, blank/double detection | Every 6 hours |
+| `/leagues-classic/{id}/standings/` + per-manager `picks` | Top-manager consensus | Daily |
 
-Top-manager picks (Phase 4) are throttled — one request every few hundred
-milliseconds, cached for the day — never fanned out concurrently. Anything
-that fails keeps the last cached value with a visible stale marker rather
-than retrying in a loop.
+Because the live endpoint carries each player's xG/xA/xGI, ICT and BPS, one
+poll per gameweek builds a per-player form series that keeps growing in the
+local snapshot — no extra requests.
+
+Everything is persisted to `$XDG_STATE_HOME/omarchy/fpl-radar.json` as a slim
+snapshot (the ~6MB `bootstrap-static` payload is reduced to the fields actually
+read). On restart the plugin restores it and only fetches what is past its
+TTL, so a relogin normally triggers **zero** requests.
+
+Top-manager picks are fetched strictly sequentially — one request settles
+before the next starts — cached for the day, and never fanned out
+concurrently. Anything that fails keeps the last cached value with a visible
+stale marker rather than retrying in a loop.
 
 ## Status
 
-All four roadmap phases are done: bar widget (live points + deadline),
-panel basics (settings, squad news, chips), price watch, and top-manager
-transfer/captain suggestions — see [`docs/ROADMAP.md`](./docs/ROADMAP.md).
-Beyond the roadmap: bench/VC safety check, blank/double planner, transfer
-digest vs elite consensus, and a season points/rank strip (history charts
-need no extra storage — `/history/` already returns the full season).
+All four roadmap phases are done (see [`docs/ROADMAP.md`](./docs/ROADMAP.md)),
+plus a decision layer built on the metrics FPL's own API exposes: a Squad tab
+with per-player value, fixture-run difficulty and elite-ownership context, a
+transfer shortlist, bench/VC safety, blank/double planning with chip timing,
+and a season points/rank strip. History needed no extra storage — the
+`history` endpoint returns the full season, and the per-player form series is
+accumulated in the local snapshot.
+
 Notes for contributors and AI coding agents live in
 [`AGENTS.md`](./AGENTS.md).
 
