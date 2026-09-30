@@ -3,6 +3,8 @@
 .import "lib/TopManagerAnalysis.js" as Analysis
 .import "lib/LineupCheck.js" as Lineup
 .import "lib/FixturePlanner.js" as Planner
+.import "lib/SquadAnalysis.js" as Squad
+.import "lib/SlimStore.js" as Slim
 
 // Single source of truth for both BarWidget.qml and Panel.qml.
 // Owns timers/refresh scheduling and exposes plain getters the QML
@@ -36,10 +38,11 @@ var state = {
         entryHistory: null,     // { data, fetchedAt, entryId } — entry/{id}/history/ (chip usage)
         entryTransfers: null,   // { data, fetchedAt, entryId } — entry/{id}/transfers/
         ownPicks: null,         // { data, fetchedAt, gameweek, entryId }
-        liveEvent: null,        // { data, fetchedAt, gameweek }
+        liveEvent: null,        // { slim: {gameweek, rows}, fetchedAt, gameweek }
         topManagerAnalysis: null // { data, fetchedAt, gameweek, sampleSize }
     },
-    lastError: null             // last fetch failure string (kept for debugging)
+    lastError: null,            // last fetch failure string (kept for debugging)
+    form: {}                    // per-player per-GW lines, grown from live data
 }
 
 // TTLs mirror docs/DATA_SOURCES.md. Keep in one place so every
@@ -68,51 +71,51 @@ function setNowOverride(msOrNull) { _nowOverride = msOrNull }
 
 // --- Pluggable persistence (zero-dependency) ---
 //
-// ARCHITECTURE.md default is a plain JSON file under the plugin's data
-// dir; AGENTS.md also allows QtQuick.LocalStorage. This module never
-// touches the filesystem directly (no new APIs, stays unit-testable):
-// QML wires a { load: fn, save: fn } adapter at startup. Without an
-// adapter, state is memory-only for the session — offline degrade still
-// works via the in-memory cache.
+// The bar widget wires a FileView-backed adapter (Quickshell.Io) once at
+// startup: load() on boot, save() after every successful fetch. What gets
+// written is a SLIM snapshot (lib/SlimStore) — same shape the getters
+// read, minus unused fields — because bootstrap-static is ~6MB as served
+// and the shell restarts often. Without this the plugin would re-run the
+// whole pipeline (incl. ~N sequential per-manager requests) every login
+// and price watch would never get a baseline.
+// Without an adapter the state is memory-only for the session: everything
+// still works, it just refetches.
 
 var _storage = null  // { load: function() -> string|null, save: function(string) }
 function setStorage(adapter) { _storage = adapter }
 
-function serializeState() {
-    return JSON.stringify({ settings: state.settings, cache: state.cache })
-}
 
-function restoreState(jsonOrObj) {
+// Disk snapshot API (called by the QML FileView adapter).
+function snapshotJson() { return JSON.stringify(Slim.snapshot(state)) }
+
+function restoreSnapshot(jsonOrObj) {
     var obj = jsonOrObj
     if (typeof obj === "string") {
         try { obj = JSON.parse(obj) } catch (e) { return false }
     }
-    if (!obj || typeof obj !== "object") return false
-    if (obj.settings && typeof obj.settings === "object") {
-        if (obj.settings.entryId !== undefined) state.settings.entryId = obj.settings.entryId
-        if (obj.settings.leagueId) state.settings.leagueId = obj.settings.leagueId
-        if (obj.settings.topManagerSampleSize) {
-            state.settings.topManagerSampleSize = _clampSampleSize(obj.settings.topManagerSampleSize)
+    var restored = Slim.restore(obj)
+    if (!restored) return false
+    if (restored.settings) {
+        if (restored.settings.entryId !== undefined) state.settings.entryId = restored.settings.entryId
+        if (restored.settings.leagueId) state.settings.leagueId = restored.settings.leagueId
+        if (restored.settings.topManagerSampleSize) {
+            state.settings.topManagerSampleSize = _clampSampleSize(restored.settings.topManagerSampleSize)
         }
     }
-    if (obj.cache && typeof obj.cache === "object") {
-        for (var k in state.cache) {
-            if (obj.cache[k] !== undefined) state.cache[k] = obj.cache[k]
-        }
-    }
+    for (var k in restored.cache) state.cache[k] = restored.cache[k]
+    // Own-team caches restored from disk don't carry their entry id; re-tag
+    // so a snapshot of the same team isn't treated as another team's.
+    var eid = state.settings.entryId
+    if (eid && state.cache.ownPicks) state.cache.ownPicks.entryId = eid
+    if (eid && state.cache.entryHistory) state.cache.entryHistory.entryId = eid
+    if (eid && state.cache.entryTransfers) state.cache.entryTransfers.entryId = eid
+    state.form = restored.form || {}
     return true
 }
 
 function persist() {
     if (!_storage || !_storage.save) return
-    try { _storage.save(serializeState()) } catch (e) { /* never crash UI on save */ }
-}
-
-function _loadPersisted() {
-    if (!_storage || !_storage.load) return
-    var raw = null
-    try { raw = _storage.load() } catch (e) { return }
-    if (raw) restoreState(raw)
+    try { _storage.save(snapshotJson()) } catch (e) { /* never crash UI on save */ }
 }
 
 function setEntryId(entryId) {
@@ -311,17 +314,16 @@ function togglePanel() {
 
 // --- Live points computation (pure: picks + live-event JSON in) ---
 
-// liveData: raw /event/{gw}/live/ response ({ elements: [{id, stats:{total_points}}] })
+// liveData: slim live payload ({ gameweek, rows: [{id, pts, ...}] })
 // picksData: raw /entry/{id}/event/{gw}/picks/ response ({ picks: [...] })
 // Returns integer points for the starting XI (multiplier > 0), or null
 // when there is nothing usable to compute from.
 function computeLivePoints(picksData, liveData) {
-    if (!picksData || !picksData.picks || !liveData || !liveData.elements) return null
+    if (!picksData || !picksData.picks || !liveData || !liveData.rows) return null
     var liveById = {}
-    for (var i = 0; i < liveData.elements.length; i++) {
-        var el = liveData.elements[i]
-        var pts = el && el.stats ? el.stats.total_points : null
-        if (el && el.id !== undefined && typeof pts === "number") liveById[el.id] = pts
+    for (var i = 0; i < liveData.rows.length; i++) {
+        var el = liveData.rows[i]
+        if (el && el.id !== undefined) liveById[el.id] = el.pts
     }
     var total = 0
     var counted = 0
@@ -355,8 +357,8 @@ function ownGwPoints() {
     var op = state.cache.ownPicks
     if (!op || !op.data) return null
     var le = state.cache.liveEvent
-    if (le && le.data && op.gameweek && le.gameweek === op.gameweek) {
-        var live = computeLivePoints(op.data, le.data)
+    if (le && le.slim && op.gameweek && le.gameweek === op.gameweek) {
+        var live = computeLivePoints(op.data, le.slim)
         if (live !== null) return live
     }
     return _picksFallbackPoints()
@@ -599,6 +601,118 @@ function _fmtInt(n) {
     return s + out
 }
 
+// ---- Per-player form history (accumulated from the live endpoint) ----
+// One live fetch per gameweek yields every player's GW line at once, so
+// this is a free, growing per-player series: points, BPS, xGI, minutes.
+// Kept in the disk snapshot, so it survives restarts and only ever grows
+// by one row per gameweek. Trimmed to the last 12 GWs per player.
+
+var FORM_MAX_GWS = 12
+
+function recordFormFromLive(slim, gw) {
+    if (!slim || !slim.rows || gw === null || gw === undefined) return
+    if (!state.form) state.form = {}
+    for (var i = 0; i < slim.rows.length; i++) {
+        var r = slim.rows[i]
+        var series = state.form[r.id] || []
+        var already = false
+        for (var k = 0; k < series.length; k++) {
+            if (series[k].gw === gw) { already = true; break }
+        }
+        if (already) continue
+        series.push({ gw: gw, pts: r.pts, bps: r.bps, xgi: r.xgi, ict: r.ict, minutes: r.minutes })
+        series.sort(function (a, b) { return a.gw - b.gw })
+        if (series.length > FORM_MAX_GWS) series = series.slice(series.length - FORM_MAX_GWS)
+        state.form[r.id] = series
+    }
+}
+
+// ---- Panel getters: Squad intelligence ----
+
+function _bootstrapData() {
+    return state.cache.bootstrapStatic ? state.cache.bootstrapStatic.data : null
+}
+
+function _fixturesData() {
+    return state.cache.fixtures ? state.cache.fixtures.data : null
+}
+
+function _ownPicksData() {
+    return state.cache.ownPicks ? state.cache.ownPicks.data : null
+}
+
+function _liveSlim() {
+    return state.cache.liveEvent ? state.cache.liveEvent.slim : null
+}
+
+// element id -> sampled-elite ownership %, or null while the sample is
+// missing. Reused by the transfer digest, captain call and squad badges.
+function eliteOwnershipByElement() {
+    var a = state.cache.topManagerAnalysis
+    if (!a || !a.data || !a.data.differentials) return null
+    var map = {}
+    for (var i = 0; i < a.data.differentials.length; i++) {
+        map[a.data.differentials[i].element] = a.data.differentials[i].topOwnershipPct
+    }
+    return map
+}
+
+function squadRows() {
+    return Squad.squadRows(
+        _bootstrapData(),
+        _ownPicksData(),
+        _liveSlim(),
+        _fixturesData(),
+        eliteOwnershipByElement(),
+        state.cache.bootstrapStaticPrev ? state.cache.bootstrapStaticPrev.data : null,
+        state.form
+    )
+}
+
+function squadState() {
+    if (!state.settings.entryId) return "need-id"
+    if (!_bootstrapData() || !_ownPicksData()) return "loading"
+    return "ready"
+}
+
+// Next `n` gameweeks with FPL difficulty for one owned player's team.
+function playerFixtureRun(teamId, n) {
+    return Squad.fixtureRun(_bootstrapData(), _fixturesData(), teamId, displayGameweek(), n || 5)
+}
+
+function transferIdeas() {
+    return Squad.transferIdeas(_bootstrapData(), _fixturesData(), squadRows(), {
+        limit: 5,
+        fromGw: displayGameweek(),
+        eliteByElement: eliteOwnershipByElement()
+    })
+}
+
+function chipAdvice() {
+    return Squad.chipWindows(fixturePlan(), squadRows())
+}
+
+function captainCall() {
+    return Squad.captainCall(_ownPicksData(), consensusCaptains(), eliteOwnershipByElement())
+}
+
+// Rolling form summary for a player: last-N points, xGI sum, minutes.
+// Returns zeros (never null) so text bindings stay safe when hidden.
+function formSummary(element) {
+    var series = (state.form && state.form[element]) || []
+    var pts = 0
+    var xgi = 0
+    var minutes = 0
+    var n = 0
+    for (var i = 0; i < series.length; i++) {
+        pts += Number(series[i].pts || 0)
+        xgi += Number(series[i].xgi || 0)
+        minutes += Number(series[i].minutes || 0)
+        n++
+    }
+    return { games: n, points: pts, xgi: Math.round(xgi * 100) / 100, minutes: minutes, avg: n ? Math.round(pts / n * 10) / 10 : 0 }
+}
+
 // ---- Panel getters: Blank/double planner ----
 
 function fixturePlan() {
@@ -807,10 +921,11 @@ function priceWatchState() {
 
 // --- Refresh scheduling ---
 
+// Wires the storage adapter only. Deliberately does NOT refresh: the bar
+// widget restores the disk snapshot first (so a <TTL snapshot suppresses
+// refetching entirely), then calls refreshAll() itself.
 function init(storageAdapter) {
     if (storageAdapter) setStorage(storageAdapter)
-    _loadPersisted()
-    refreshAll()
 }
 
 function needsBootstrapRefresh() {
@@ -840,7 +955,7 @@ function needsLiveRefresh() {
     if (!state.settings.entryId) return false
     var le = state.cache.liveEvent
     var gw = displayGameweek()
-    if (!le || !le.data) return true
+    if (!le || !le.slim) return true
     if (gw !== null && le.gameweek !== gw) return true
     return !_isFresh(le, TTL_MS.liveEvent)
 }
@@ -866,7 +981,7 @@ function refreshBootstrapIfDue() {
                 if (state.cache.bootstrapStatic && state.cache.bootstrapStatic.data) {
                     state.cache.bootstrapStaticPrev = state.cache.bootstrapStatic
                 }
-                state.cache.bootstrapStatic = { data: data, fetchedAt: _now() }
+                state.cache.bootstrapStatic = { data: Slim.slimBootstrap(data), fetchedAt: _now() }
                 state.lastError = null
                 persist()
                 // Picks/live GW may have rolled over once we know the new
@@ -924,8 +1039,10 @@ function refreshLiveIfDue() {
         Api.fetchLiveEvent(
             gw,
             function (data) {
-                state.cache.liveEvent = { data: data, fetchedAt: _now(), gameweek: gw }
+                var slim = Slim.slimLive(data, gw)
+                state.cache.liveEvent = { slim: slim, data: null, fetchedAt: _now(), gameweek: gw }
                 state.lastError = null
+                recordFormFromLive(slim, gw)
                 persist()
             },
             function (err) {
@@ -993,7 +1110,7 @@ function refreshFixturesIfDue(onDone) {
     try {
         Api.fetchFixtures(
             function (data) {
-                state.cache.fixtures = { data: data, fetchedAt: _now() }
+                state.cache.fixtures = { data: Slim.slimFixtures(data), fetchedAt: _now() }
                 state.lastError = null
                 persist()
                 if (onDone) onDone(true)
