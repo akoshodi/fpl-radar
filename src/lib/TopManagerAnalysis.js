@@ -28,9 +28,10 @@ function computeInsights(picksByManager, bootstrapStatic, options) {
 
     var ownershipCounts = _ownershipCounts(picksByManager)
     var captaincyCounts = _captaincyCounts(picksByManager)
+    var eoSums = _eoMultiplierSums(picksByManager)
 
     var consensusCaptains = _rankByCount(captaincyCounts, sampleSize, playerById, topN, "captaincyPct")
-    var differentials = _computeDifferentials(ownershipCounts, sampleSize, playerById)
+    var differentials = _computeDifferentials(ownershipCounts, eoSums, sampleSize, playerById)
     differentials.sort(function(a, b) { return b.differential - a.differential })
 
     var ctx = { playerById: playerById, teamsById: teamsById, fixtures: fixtures, gameweek: gw }
@@ -172,6 +173,22 @@ function _ownershipCounts(picksByManager) {
     return counts
 }
 
+function _eoMultiplierSums(picksByManager) {
+    var sums = {}
+    if (!picksByManager) return sums
+    for (var entryId in picksByManager) {
+        var picks = picksByManager[entryId].picks || []
+        for (var i = 0; i < picks.length; i++) {
+            var element = picks[i].element
+            if (element === undefined) continue
+            var mult = Number(picks[i].multiplier || 0)
+            if (mult <= 0) continue
+            sums[element] = (sums[element] || 0) + mult
+        }
+    }
+    return sums
+}
+
 function _captaincyCounts(picksByManager) {
     var counts = {}
     if (!picksByManager) return counts
@@ -235,17 +252,19 @@ function _rankByCount(counts, sampleSize, playerById, topN, pctFieldName) {
     return rows.slice(0, topN)
 }
 
-function _computeDifferentials(ownershipCounts, sampleSize, playerById) {
+function _computeDifferentials(ownershipCounts, eoSums, sampleSize, playerById) {
     var rows = []
     for (var elementId in ownershipCounts) {
         var player = playerById[elementId]
         if (!player) continue
         var topPct = sampleSize > 0 ? (ownershipCounts[elementId] / sampleSize) * 100 : 0
+        var eoPct = sampleSize > 0 ? ((eoSums[elementId] || 0) / sampleSize) * 100 : 0
         var globalPct = player.globalOwnershipPct || 0
         rows.push({
             element: Number(elementId),
             playerName: player.name,
             topOwnershipPct: Math.round(topPct * 10) / 10,
+            eoPct: Math.round(eoPct * 10) / 10,
             globalOwnershipPct: Math.round(globalPct * 10) / 10,
             differential: Math.round((topPct - globalPct) * 10) / 10
         })

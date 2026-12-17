@@ -5,6 +5,7 @@
 .import "lib/FixturePlanner.js" as Planner
 .import "lib/SquadAnalysis.js" as Squad
 .import "lib/SlimStore.js" as Slim
+.import "lib/LiveEngine.js" as Live
 
 // Single source of truth for both BarWidget.qml and Panel.qml.
 // Owns timers/refresh scheduling and exposes plain getters the QML
@@ -369,20 +370,73 @@ function ownGwTransferCost() {
     return 0
 }
 
+function liveBreakdown() {
+    var op = state.cache.ownPicks
+    var le = state.cache.liveEvent
+    var liveSlim = (op && le && le.slim && op.gameweek && le.gameweek === op.gameweek) ? le.slim : null
+    return Live.computeLiveBreakdown(
+        op ? op.data : null,
+        liveSlim,
+        _fixturesData(),
+        _bootstrapData(),
+        op ? op.gameweek : displayGameweek()
+    )
+}
+
 // Best available net GW points figure for the cached picks' gameweek:
-// live calc when fresh live data matches the picks GW, else the confirmed
-// entry_history GW points, minus any transfer hit cost.
+// live calc (including provisional bonus + projected auto-subs) when live
+// data matches the picks GW, else confirmed entry_history GW points, minus
+// any transfer hit cost.
 function ownGwPoints() {
     var op = state.cache.ownPicks
     if (!op || !op.data) return null
-    var gross = null
-    var le = state.cache.liveEvent
-    if (le && le.slim && op.gameweek && le.gameweek === op.gameweek) {
-        gross = computeLivePoints(op.data, le.slim)
+    var lb = liveBreakdown()
+    if (lb && lb.netPoints !== null) return lb.netPoints
+    var fb = _picksFallbackPoints()
+    if (fb === null) return null
+    return fb - ownGwTransferCost()
+}
+
+function eoByElement() {
+    var a = state.cache.topManagerAnalysis
+    if (!a || !a.data || !a.data.differentials) return null
+    var map = {}
+    for (var i = 0; i < a.data.differentials.length; i++) {
+        var row = a.data.differentials[i]
+        map[row.element] = (row.eoPct !== undefined && row.eoPct !== null) ? row.eoPct : row.topOwnershipPct
     }
-    if (gross === null) gross = _picksFallbackPoints()
-    if (gross === null) return null
-    return gross - ownGwTransferCost()
+    return map
+}
+
+function eoImpact() {
+    var lb = liveBreakdown()
+    return Live.computeEoImpact(
+        _ownPicksData(),
+        _liveSlim(),
+        lb ? lb.provBonusById : null,
+        eoByElement(),
+        _bootstrapData()
+    )
+}
+
+function liveHeroSubline() {
+    var parts = []
+    var lb = liveBreakdown()
+    if (lb && lb.netPoints !== null) {
+        if (lb.provisionalBonus > 0) parts.push("+" + lb.provisionalBonus + " prov bonus")
+        if (lb.autoSubPoints > 0) parts.push("+" + lb.autoSubPoints + " autosubs")
+        if (lb.playingNow > 0) parts.push(lb.playingNow + " playing")
+        if (lb.yetToPlay > 0) parts.push(lb.yetToPlay + " left")
+    }
+    var impact = eoImpact()
+    var pts = ownGwPoints()
+    if (impact && impact.eliteAvg !== null && impact.eliteAvg > 0 && pts !== null) {
+        var diff = Math.round((pts - impact.eliteAvg) * 10) / 10
+        var arrow = diff > 0 ? "▲" : (diff < 0 ? "▼" : "–")
+        var sign = diff > 0 ? "+" : ""
+        parts.push("vs elite avg " + impact.eliteAvg + " (" + sign + diff + " " + arrow + ")")
+    }
+    return parts.join(" · ")
 }
 
 // ---- Panel getters: Squad news (Phase 2) ----
@@ -692,7 +746,8 @@ function squadRows() {
         eliteOwnershipByElement(),
         state.cache.bootstrapStaticPrev ? state.cache.bootstrapStaticPrev.data : null,
         state.form,
-        displayGameweek()
+        displayGameweek(),
+        liveBreakdown()
     )
 }
 

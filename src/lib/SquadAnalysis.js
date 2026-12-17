@@ -166,8 +166,8 @@ function _defconNotable(el, pos) {
 // ---------------------------------------------------------------- squad rows
 
 // bootstrap, ownPicks, live ({gameweek, rows}), fixtures, eliteByElement,
-// prevBootstrap (for price moves), form ({id: [{gw, pts, ...}]}), fromGw
-function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBootstrap, form, fromGw) {
+// prevBootstrap (for price moves), form ({id: [{gw, pts, ...}]}), fromGw, liveExtras
+function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBootstrap, form, fromGw, liveExtras) {
     var rows = []
     if (!bootstrap || !ownPicks || !ownPicks.picks) return rows
     var els = _indexElements(bootstrap)
@@ -177,6 +177,9 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
     var elapsed = _elapsedGameweeks(bootstrap)
     var formHistory = form || {}
     var bounds = _strengthBounds(bootstrap)
+    var provById = (liveExtras && liveExtras.provBonusById) || {}
+    var defconById = (liveExtras && liveExtras.defconLiveById) || {}
+    var autoSubs = (liveExtras && liveExtras.autoSubs) || { subbedOut: {}, subbedIn: {} }
     // Cache fixture runs per (teamId + attack/defence) so players sharing
     // a team and role reuse the same computation.
     var runMemo = {}
@@ -215,6 +218,10 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
         var reg = _regression(el)
         var xgiPer90 = Math.round(Number(el.expected_goal_involvements_per_90 || 0) * 100) / 100
         var defconPer90 = _defconNotable(el, pos)
+        var provBonus = provById[pick.element] || 0
+        var dcLive = defconById[pick.element] || null
+        var defconLiveLabel = dcLive ? ("DefCon " + dcLive.count + "/" + dcLive.threshold + (dcLive.hit ? " ✓" : "")) : ""
+        var subStatus = autoSubs.subbedIn[pick.element] ? "in" : (autoSubs.subbedOut[pick.element] ? "out" : "")
 
         rows.push({
             element: pick.element,
@@ -227,6 +234,9 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
             isVice: !!pick.is_vice_captain,
             multiplier: mult,
             pts: pts,
+            provBonus: provBonus,
+            defconLiveLabel: defconLiveLabel,
+            subStatus: subStatus,
             live: !!liveRow,
             minutes: liveRow ? liveRow.minutes : null,
             bps: liveRow ? liveRow.bps : null,

@@ -25,7 +25,8 @@ An Omarchy plugin (bar widget + panel) that surfaces live FPL points, deadlines,
 | `src/lib/TopManagerAnalysis.js` | Implements the methodology in `docs/ROADMAP.md#transfer--captain-suggestions-from-top-managers`. Pure functions where possible: given raw picks data in, ranked suggestions out — easy to unit-test by hand with fixture JSON. |
 | `src/lib/SlimStore.js` | Normalises every FPL payload to the fields we read (at ingest) and builds/reads the disk snapshot. Keep `slim*` functions **idempotent** — the snapshot path re-slims cached data. |
 | `src/lib/SquadAnalysis.js` | Squad intelligence: points, value per £m, fixture-run difficulty, transfer shortlist, chip windows, captain call. Pure functions over the slim snapshot. |
-| `src/lib/LineupCheck.js` | Bench/VC safety verdicts (status, chance, blanks, bench cover). |
+| `src/lib/LineupCheck.js` | Bench/VC safety verdicts (status, chance, blanks, bench cover, yellow-card suspension watch). |
+| `src/lib/LiveEngine.js` | Live matchday math: provisional BPS bonus (3-2-1), projected auto-subs + C→VC failover, live DefCon progress, Effective Ownership safety score, and rank threats/climbers. |
 | `src/lib/FixturePlanner.js` | Blank/double gameweek windows from the full-season fixture list. |
 
 ## Coding conventions

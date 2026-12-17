@@ -146,6 +146,13 @@ function slimLive(data, gameweek) {
         var minutes = Number(st.minutes || 0)
         var pts = Number(st.total_points || 0)
         if (minutes <= 0 && pts <= 0) continue  // didn't feature
+        var fids = []
+        if (el.explain && el.explain.length) {
+            for (var e = 0; e < el.explain.length; e++) {
+                if (el.explain[e] && el.explain[e].fixture !== undefined) fids.push(el.explain[e].fixture)
+            }
+        }
+        var defcon = Number(st.defensive_contribution || 0)
         rows.push({
             id: el.id,
             pts: pts,
@@ -159,6 +166,8 @@ function slimLive(data, gameweek) {
             assists: Number(st.assists || 0),
             cs: Number(st.clean_sheets || 0),
             bonus: Number(st.bonus || 0),
+            defcon: defcon,
+            fixtures: fids,
             dreamteam: !!st.in_dreamteam
         })
     }

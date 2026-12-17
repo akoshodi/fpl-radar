@@ -68,10 +68,15 @@ Refresh and an Open FPL button (your team page, click-only).
   twice, plus a chip-window suggestion for the doubles you own players in.
 - **Transfer digest** — your current-gameweek moves judged against the sampled
   elite ownership (ahead of / against consensus), thresholds stated raw.
-- **Top Manager Insights** — what the sampled top managers are doing this
-  gameweek: consensus captains, elite differentials (transfer-in candidates),
-  and elites fading (transfer-out candidates among your players). Descriptive
-  signal, not advice — percentages, not a synthetic score.
+- **Top Manager Insights & Effective Ownership** — what the sampled top
+  managers are doing this gameweek: consensus captains, elite differentials
+  (transfer-in candidates), elites fading (transfer-out candidates among your
+  players), plus true **Effective Ownership (EO)** rank threats (high-EO
+  players hurting your rank), rank climbers, and a live **Elite Safety Score**
+  in the Team hero card.
+- **Live Matchday Engine** — provisional bonus points (3-2-1 from live BPS),
+  formation-legal live auto-sub & C→VC failover projections, net-of-hits live
+  totals, and live DefCon progress (`9/10`, `10/10 ✓`).
 
 Click a section's Save & refresh after changing settings. `Esc` closes,
 `Tab` moves to the neighboring bar panel. Tabs are keybindable in Hyprland:

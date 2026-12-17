@@ -51,6 +51,9 @@ Panel {
     readonly property var currentTransferIdeas: Model.transferIdeas(root.dataVersion)
     readonly property var currentFixturePlan: Model.fixturePlan(root.dataVersion)
     readonly property var currentChipAdvice: Model.chipAdvice(root.dataVersion)
+    readonly property var currentLiveBreakdown: Model.liveBreakdown(root.dataVersion)
+    readonly property string currentLiveHeroSubline: Model.liveHeroSubline(root.dataVersion)
+    readonly property var currentEoImpact: Model.eoImpact(root.dataVersion)
     Timer {
         interval: 1000
         running: opened
@@ -277,6 +280,31 @@ Panel {
                         color: Model.deadlineColor(root.tick)
                         font.family: root.contentFontFamily
                         font.pixelSize: Style.font.body
+                    }
+                    Text {
+                        visible: root.currentLiveHeroSubline !== ""
+                        textFormat: Text.PlainText
+                        text: root.currentLiveHeroSubline
+                        color: root.currentLiveHeroSubline.indexOf("▲") !== -1 ? "#3fb950" : (root.currentLiveHeroSubline.indexOf("▼") !== -1 ? "#f0883e" : root.dimForeground)
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        wrapMode: Text.WordWrap
+                        width: parent.width
+                    }
+                    Text {
+                        visible: root.currentLiveBreakdown.autoSubs.pairs.length > 0 || root.currentLiveBreakdown.autoSubs.viceTakesCaptain
+                        textFormat: Text.PlainText
+                        text: (root.currentLiveBreakdown.autoSubs.pairs.length > 0
+                              ? "Auto-subs: " + root.currentLiveBreakdown.autoSubs.pairs.map(function (p) {
+                                    return p.inName + " → " + p.outName + " (+" + p.inPts + ")"
+                                }).join(", ")
+                              : "") +
+                              (root.currentLiveBreakdown.autoSubs.viceTakesCaptain ? " · VC takes captaincy" : "")
+                        color: root.dimForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.caption
+                        wrapMode: Text.WordWrap
+                        width: parent.width
                     }
                 }
             }
@@ -638,8 +666,9 @@ Panel {
                                   (modelData.multiplier > 1 ? " ×" + modelData.multiplier : "") +
                                   "  " + modelData.position + " · " + modelData.team +
                                   (modelData.setPieceLabel ? " [" + modelData.setPieceLabel + "]" : "") +
-                                  (modelData.cardRisk ? " [" + modelData.cardRisk + "]" : "")
-                            color: modelData.cardRisk ? "#f0883e" : root.contentForeground
+                                  (modelData.cardRisk ? " [" + modelData.cardRisk + "]" : "") +
+                                  (modelData.subStatus === "in" ? " [SUB IN]" : (modelData.subStatus === "out" ? " [SUB OUT]" : ""))
+                            color: modelData.subStatus === "in" ? "#3fb950" : (modelData.cardRisk ? "#f0883e" : root.contentForeground)
                             font.family: root.contentFontFamily
                             font.pixelSize: Style.font.body
                             font.bold: modelData.isCaptain
@@ -649,8 +678,10 @@ Panel {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             textFormat: Text.PlainText
-                            text: (modelData.pts !== null ? modelData.pts + " pts" : "—")
-                            color: modelData.pts !== null && modelData.pts >= 8 ? "#3fb950" : root.contentForeground
+                            text: modelData.pts !== null
+                                  ? (modelData.pts + (modelData.provBonus > 0 ? " (+" + modelData.provBonus + ")" : "") + " pts")
+                                  : "—"
+                            color: modelData.pts !== null && (modelData.pts + (modelData.provBonus || 0)) >= 8 ? "#3fb950" : root.contentForeground
                             font.family: root.contentFontFamily
                             font.pixelSize: Style.font.body
                             font.bold: true
@@ -661,7 +692,7 @@ Panel {
                         text: modelData.cost + " · " + modelData.ppg + " pts/£m" +
                               (modelData.differential !== null ? " · elites " + modelData.elitePct + "% vs " + modelData.globalPct + "% global" : "") +
                               (modelData.xgi !== null && modelData.xgi > 0 ? " · live xGI " + modelData.xgi : (modelData.xgiPer90 >= 0.2 ? " · xGI " + modelData.xgiPer90.toFixed(2) + "/90" : "")) +
-                              (modelData.defconPer90 !== null ? " · DefCon " + modelData.defconPer90 + "/90" : "") +
+                              (modelData.defconLiveLabel ? " · " + modelData.defconLiveLabel : (modelData.defconPer90 !== null ? " · DefCon " + modelData.defconPer90 + "/90" : "")) +
                               (modelData.nailedRisk ? " · " + modelData.nailedLabel : "") +
                               (modelData.regressionLabel ? " · " + modelData.regressionLabel : "") +
                               (modelData.dreamteam ? " · dream team" : "")
@@ -972,6 +1003,48 @@ Panel {
                     color: root.contentForeground
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.body
+                }
+            }
+            Text {
+                visible: Model.hasOwnSquad(root.dataVersion) && root.currentEoImpact.threats.length > 0
+                textFormat: Text.PlainText
+                text: "Rank threats (high elite EO, unowned or under-exposed):"
+                color: root.dimForeground
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+            }
+            Repeater {
+                model: root.currentEoImpact.threats
+                delegate: Text {
+                    textFormat: Text.PlainText
+                    text: "⚠ " + modelData.playerName + " — " + modelData.eoPct + "% EO · " + modelData.pts + " pts (" + modelData.impact + " vs tier)"
+                    color: root.urgentColor
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.body
+                    wrapMode: Text.WordWrap
+                    width: contentScroll.width
+                }
+            }
+            Text {
+                visible: Model.hasOwnSquad(root.dataVersion) && root.currentEoImpact.climbers.length > 0
+                textFormat: Text.PlainText
+                text: "Rank climbers (your active differentials):"
+                color: root.dimForeground
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+            }
+            Repeater {
+                model: root.currentEoImpact.climbers
+                delegate: Text {
+                    textFormat: Text.PlainText
+                    text: "▲ " + modelData.playerName + (modelData.multiplier > 1 ? " ×" + modelData.multiplier : "") + " — " + modelData.eoPct + "% EO · " + modelData.pts + " pts (+" + modelData.impact + " vs tier)"
+                    color: "#3fb950"
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.body
+                    wrapMode: Text.WordWrap
+                    width: contentScroll.width
                 }
             }
         }
