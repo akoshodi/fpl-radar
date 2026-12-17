@@ -875,10 +875,11 @@ Panel {
                 model: root.currentPriceWatch.risers
                 delegate: Text {
                     textFormat: Text.PlainText
-                    text: "▲ " + modelData.playerName + (modelData.team !== "" ? " (" + modelData.team + ")" : "") + " " + modelData.cost + " — " + modelData.note
-                    color: root.contentForeground
+                    text: "▲ " + modelData.playerName + (modelData.team !== "" ? " (" + modelData.team + ")" : "") + (modelData.owned ? " [OWNED]" : "") + " " + modelData.cost + " — " + modelData.note
+                    color: modelData.owned ? "#3fb950" : root.contentForeground
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.body
+                    font.bold: !!modelData.owned
                     wrapMode: Text.WordWrap
                     width: contentScroll.width
                 }
@@ -896,10 +897,11 @@ Panel {
                 model: root.currentPriceWatch.fallers
                 delegate: Text {
                     textFormat: Text.PlainText
-                    text: "▼ " + modelData.playerName + (modelData.team !== "" ? " (" + modelData.team + ")" : "") + " " + modelData.cost + " — " + modelData.note
-                    color: root.contentForeground
+                    text: "▼ " + modelData.playerName + (modelData.team !== "" ? " (" + modelData.team + ")" : "") + (modelData.owned ? " [OWNED]" : "") + " " + modelData.cost + " — " + modelData.note
+                    color: modelData.owned ? root.urgentColor : root.contentForeground
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.body
+                    font.bold: !!modelData.owned
                     wrapMode: Text.WordWrap
                     width: contentScroll.width
                 }

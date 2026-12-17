@@ -999,16 +999,22 @@ function _currentEventId(bootstrapData) {
     return null
 }
 
-// Pure: build { risers, fallers } from two raw bootstrap-static payloads.
-// Row: { playerName, team, cost, costDelta, netTransfers, momentum,
-//   direction ("up"/"down"), note }.
+// Pure: build { risers, fallers } from current bootstrap-static plus optional
+// previous snapshot (baseline for overnight delta / daily momentum).
+// Works immediately on a single snapshot using FPL's `cost_change_event` and
+// `transfers_in_event - transfers_out_event`, and enriches with overnight
+// delta + daily momentum when a genuine (>=3h older) baseline is available.
+var PRICE_NET_EVENT_THRESHOLD = 30000  // net GW transfers worth watching without a baseline
+
 function computePriceWatch(prevData, currData, options) {
     options = options || {}
     var topN = options.topN || PRICE_TOP_N
     var threshold = options.momentumThreshold || PRICE_MOMENTUM_THRESHOLD
-    if (!prevData || !currData) return { risers: [], fallers: [] }
+    if (!currData) return { risers: [], fallers: [] }
 
-    var momentumValid = _currentEventId(prevData) !== null &&
+    var hasBaseline = !!prevData
+    var momentumValid = hasBaseline &&
+        _currentEventId(prevData) !== null &&
         _currentEventId(prevData) === _currentEventId(currData)
 
     var teams = {}
@@ -1018,61 +1024,87 @@ function computePriceWatch(prevData, currData, options) {
     }
 
     var prevById = {}
-    var prevElements = prevData.elements || []
+    var prevElements = (prevData && prevData.elements) || []
     for (var p = 0; p < prevElements.length; p++) {
         if (prevElements[p] && prevElements[p].id !== undefined) prevById[prevElements[p].id] = prevElements[p]
     }
 
+    var owned = options.ownedIds || null
     var risers = []
     var fallers = []
     var currElements = currData.elements || []
     for (var i = 0; i < currElements.length; i++) {
         var el = currElements[i]
         if (!el || el.id === undefined) continue
-        var prev = prevById[el.id]
-        if (!prev) continue
-        var costDelta = Number(el.now_cost || 0) - Number(prev.now_cost || 0)
+        var prev = hasBaseline ? prevById[el.id] : null
+        var costDelta = prev ? (Number(el.now_cost || 0) - Number(prev.now_cost || 0)) : 0
+        var gwChange = Number(el.cost_change_event || 0)
         var netCurr = Number(el.transfers_in_event || 0) - Number(el.transfers_out_event || 0)
-        var netPrev = Number(prev.transfers_in_event || 0) - Number(prev.transfers_out_event || 0)
-        var momentum = momentumValid ? netCurr - netPrev : null
+        var netPrev = prev ? (Number(prev.transfers_in_event || 0) - Number(prev.transfers_out_event || 0)) : null
+        var momentum = (momentumValid && netPrev !== null) ? (netCurr - netPrev) : null
+        // Ignore degenerate zero-delta baseline (e.g. identical snapshots)
+        if (momentum === 0 && costDelta === 0 && Math.abs(netCurr) >= PRICE_NET_EVENT_THRESHOLD) {
+            momentum = null
+        }
+
+        var direction = "flat"
+        if (costDelta > 0 || gwChange > 0) direction = "up"
+        else if (costDelta < 0 || gwChange < 0) direction = "down"
+        else if (momentum !== null && momentum >= threshold) direction = "up"
+        else if (momentum !== null && momentum <= -threshold) direction = "down"
+        else if (netCurr >= PRICE_NET_EVENT_THRESHOLD) direction = "up"
+        else if (netCurr <= -PRICE_NET_EVENT_THRESHOLD) direction = "down"
+
+        if (direction === "flat") continue
+
         var row = {
+            element: el.id,
             playerName: el.web_name || ("#" + el.id),
             team: teams[el.team] || "",
+            owned: !!(owned && owned[el.id]),
             cost: formatCost(el.now_cost),
             costDelta: costDelta,
+            gwChange: gwChange,
             netTransfers: netCurr,
             momentum: momentum,
-            direction: costDelta > 0 ? "up" : (costDelta < 0 ? "down" : (momentum !== null && momentum >= threshold ? "up" : (momentum !== null && momentum <= -threshold ? "down" : "flat"))),
+            direction: direction,
             note: ""
         }
         row.note = priceNote(row)
-        if (row.direction === "up") risers.push(row)
-        else if (row.direction === "down") fallers.push(row)
+        if (direction === "up") risers.push(row)
+        else fallers.push(row)
     }
 
     risers.sort(function (a, b) {
         if (b.costDelta !== a.costDelta) return b.costDelta - a.costDelta
-        return (b.momentum || 0) - (a.momentum || 0)
+        if (b.gwChange !== a.gwChange) return b.gwChange - a.gwChange
+        if ((b.momentum || 0) !== (a.momentum || 0)) return (b.momentum || 0) - (a.momentum || 0)
+        return b.netTransfers - a.netTransfers
     })
     fallers.sort(function (a, b) {
         if (a.costDelta !== b.costDelta) return a.costDelta - b.costDelta
-        return (a.momentum || 0) - (b.momentum || 0)
+        if (a.gwChange !== b.gwChange) return a.gwChange - b.gwChange
+        if ((a.momentum || 0) !== (b.momentum || 0)) return (a.momentum || 0) - (b.momentum || 0)
+        return a.netTransfers - b.netTransfers
     })
     return { risers: risers.slice(0, topN), fallers: fallers.slice(0, topN) }
 }
 
-// One honest line per row — realised moves first, momentum as "watch".
+// One honest line per row — realised moves first, momentum/GW pressure as "watch".
 function priceNote(row) {
     var parts = []
-    if (row.costDelta > 0) parts.push("up " + formatCostDelta(row.costDelta) + " overnight")
-    else if (row.costDelta < 0) parts.push("down " + formatCostDelta(row.costDelta) + " overnight")
+    if (row.costDelta > 0) parts.push("up " + formatCostDelta(Math.abs(row.costDelta)) + " overnight")
+    else if (row.costDelta < 0) parts.push("down " + formatCostDelta(Math.abs(row.costDelta)) + " overnight")
+    else if (row.gwChange > 0) parts.push("up " + formatCostDelta(Math.abs(row.gwChange)) + " this GW")
+    else if (row.gwChange < 0) parts.push("down " + formatCostDelta(Math.abs(row.gwChange)) + " this GW")
+
     if (row.momentum !== null && Math.abs(row.momentum) >= PRICE_MOMENTUM_THRESHOLD) {
         parts.push(formatNet(row.momentum) + " net today" +
-            (row.costDelta === 0 ? (row.momentum > 0 ? " — rise watch" : " — fall watch") : ""))
-    } else if (row.costDelta === 0 && row.momentum !== null) {
-        parts.push(formatNet(row.momentum) + " net today")
+            (row.costDelta === 0 && row.gwChange === 0 ? (row.momentum > 0 ? " — rise watch" : " — fall watch") : ""))
+    } else if (Math.abs(row.netTransfers || 0) >= 1000) {
+        parts.push(formatNet(row.netTransfers) + " net this GW" +
+            (row.costDelta === 0 && row.gwChange === 0 ? (row.netTransfers > 0 ? " — rise watch" : " — fall watch") : ""))
     }
-    if (parts.length === 0 && row.momentum === null) parts.push("no baseline momentum (GW rolled over)")
     return parts.join(", ")
 }
 
@@ -1094,16 +1126,17 @@ function formatNet(n) {
 function priceWatch() {
     var curr = state.cache.bootstrapStatic
     var prev = state.cache.bootstrapStaticPrev
-    if (!curr || !curr.data || !prev || !prev.data) return { risers: [], fallers: [] }
-    return computePriceWatch(prev.data, curr.data)
+    if (!curr || !curr.data) return { risers: [], fallers: [] }
+    // Only treat prev as a day-over-day baseline if it is at least 1 hour older
+    // than curr; otherwise fall back to GW cost_change_event + net transfers.
+    var prevData = (prev && prev.data && curr.fetchedAt && prev.fetchedAt && (curr.fetchedAt - prev.fetchedAt) >= 3600 * 1000)
+        ? prev.data : null
+    return computePriceWatch(prevData, curr.data, { ownedIds: ownElementIds() })
 }
 
-// "ready" (two snapshots — lists may still be legitimately empty),
-// "baseline" (first snapshot only — moves appear after the next refresh),
-// or "loading" (no data yet).
+// "ready" (bootstrap loaded), or "loading" (no data yet).
 function priceWatchState() {
     if (!state.cache.bootstrapStatic || !state.cache.bootstrapStatic.data) return "loading"
-    if (!state.cache.bootstrapStaticPrev || !state.cache.bootstrapStaticPrev.data) return "baseline"
     return "ready"
 }
 
@@ -1191,15 +1224,22 @@ function refreshAll() {
     refreshTopManagerAnalysis()
 }
 
+var _bootstrapInFlight = false
+var BASELINE_MIN_AGE_MS = 3 * 3600 * 1000
+
 function refreshBootstrapIfDue() {
+    if (_bootstrapInFlight) return
     if (!needsBootstrapRefresh()) return
+    _bootstrapInFlight = true
     try {
         Api.fetchBootstrapStatic(
             function (data) {
-                // Rotate: the previous snapshot becomes the baseline for
-                // price watch (Phase 3). Refreshes are TTL-gated (6h), so
-                // the baseline is always hours older, never minutes.
-                if (state.cache.bootstrapStatic && state.cache.bootstrapStatic.data) {
+                _bootstrapInFlight = false
+                // Rotate only when the previous snapshot is genuinely older (>=3h),
+                // so concurrent or rapid refreshes never clobber the baseline.
+                if (state.cache.bootstrapStatic && state.cache.bootstrapStatic.data &&
+                    state.cache.bootstrapStatic.fetchedAt &&
+                    (_now() - state.cache.bootstrapStatic.fetchedAt) >= BASELINE_MIN_AGE_MS) {
                     state.cache.bootstrapStaticPrev = state.cache.bootstrapStatic
                 }
                 state.cache.bootstrapStatic = { data: Slim.slimBootstrap(data), fetchedAt: _now() }
@@ -1213,6 +1253,7 @@ function refreshBootstrapIfDue() {
                 refreshTopManagerAnalysis()
             },
             function (err) {
+                _bootstrapInFlight = false
                 state.lastError = String(err)
                 // Offline degrade: keep old cache (or stay empty on first
                 // run) so the widget shows stale data, never blank.
@@ -1220,6 +1261,7 @@ function refreshBootstrapIfDue() {
             }
         )
     } catch (e) {
+        _bootstrapInFlight = false
         state.lastError = String(e)
     }
 }
