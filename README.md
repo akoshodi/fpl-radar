@@ -42,17 +42,23 @@ page** for settings. Section headers carry right-aligned meta. Footer has
 Refresh and an Open FPL button (your team page, click-only).
 
 - **Squad tab** — the decision screen. Per player: live/last points, captain
-  and vice multipliers, cost, points per £m (vs your own squad's median),
-  sampled-elite ownership next to global ownership, and the next four fixtures
-  as FDR chips (green = easy 1–2 → red = very hard 5). A captain-call card
-  states whether you're with the elite consensus or differencing.
-- **Transfer ideas** — sells flagged for poor value *relative to your squad*,
-  elite-fading, or a falling price; buys limited to positions you're short in
-  (max 3 per team), ranked by value against fixture difficulty, with a
-  one-line reason each. Advisory, not automatic.
-- **Lineup check** — injured/doubtful/suspended starters, sub-75% chances and
-  blanked teams, with the fit bench player who would cover each (or an
-  explicit "no bench cover").
+  and vice multipliers, set-piece badges (`PEN`, `COR`, `FK`), yellow-card
+  suspension watch (`4 YC` / `9 YC`), cost, points per £m, `xGI/90`, notable
+  `DefCon/90` (CBIT/CBIRT), rotation-risk and xG regression flags (`running hot`
+  / `due returns`), sampled-elite ownership next to global ownership, and the
+  next four gameweeks as position-aware FDR chips (including Double Gameweeks).
+  A captain-call card states whether you're with the elite consensus or
+  differencing.
+- **Transfer ideas** — sells flagged for injuries/suspensions, poor value
+  *relative to your squad*, rotation risk, elite-fading, falling price, or
+  overperforming into a tough run; buys target those positions (max 3 per team,
+  filtering out unavailable/cameo players), ranked by value, recent form,
+  position-aware FDR, `xGI/90`, `DefCon/90`, penalty duty, and xG regression,
+  with a one-line reason each. Advisory, not automatic.
+- **Lineup check** — injured/doubtful/suspended starters, sub-75% chances,
+  blanked teams (with the fit bench player who covers each, or "no bench
+  cover"), plus a yellow-card suspension watch for players one booking from a
+  ban.
 - **Squad news** — injury/doubt/suspension flags for your 15, with
   captain/vice/bench markers and chance-of-playing % where FPL reports it.
 - **Chips** — which of Wildcard, Free Hit, Bench Boost, Triple Captain are

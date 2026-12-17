@@ -431,6 +431,18 @@ Panel {
                 wrapMode: Text.WordWrap
                 width: parent.width
             }
+            Text {
+                visible: root.view === "team" && Model.lineupState(root.dataVersion) === "ready" && root.currentLineupCheck.cardRisks.length > 0
+                textFormat: Text.PlainText
+                text: "Suspension watch: " + root.currentLineupCheck.cardRisks.map(function (c) {
+                    return c.playerName + " (" + c.note + ")"
+                }).join(", ")
+                color: "#f0883e"
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+                wrapMode: Text.WordWrap
+                width: parent.width
+            }
 
             Column {
                 spacing: Style.space(6)
@@ -621,8 +633,13 @@ Panel {
                             anchors.left: parent.left
                             anchors.verticalCenter: parent.verticalCenter
                             textFormat: Text.PlainText
-                            text: (modelData.isCaptain ? "(C) " : (modelData.isVice ? "(VC) " : "")) + modelData.playerName + (modelData.multiplier > 1 ? " ×" + modelData.multiplier : "") + "  " + modelData.position + " · " + modelData.team
-                            color: root.contentForeground
+                            text: (modelData.isCaptain ? "(C) " : (modelData.isVice ? "(VC) " : "")) +
+                                  modelData.playerName +
+                                  (modelData.multiplier > 1 ? " ×" + modelData.multiplier : "") +
+                                  "  " + modelData.position + " · " + modelData.team +
+                                  (modelData.setPieceLabel ? " [" + modelData.setPieceLabel + "]" : "") +
+                                  (modelData.cardRisk ? " [" + modelData.cardRisk + "]" : "")
+                            color: modelData.cardRisk ? "#f0883e" : root.contentForeground
                             font.family: root.contentFontFamily
                             font.pixelSize: Style.font.body
                             font.bold: modelData.isCaptain
@@ -643,7 +660,10 @@ Panel {
                         textFormat: Text.PlainText
                         text: modelData.cost + " · " + modelData.ppg + " pts/£m" +
                               (modelData.differential !== null ? " · elites " + modelData.elitePct + "% vs " + modelData.globalPct + "% global" : "") +
-                              (modelData.xgi !== null && modelData.xgi > 0 ? " · xGI " + modelData.xgi : "") +
+                              (modelData.xgi !== null && modelData.xgi > 0 ? " · live xGI " + modelData.xgi : (modelData.xgiPer90 >= 0.2 ? " · xGI " + modelData.xgiPer90.toFixed(2) + "/90" : "")) +
+                              (modelData.defconPer90 !== null ? " · DefCon " + modelData.defconPer90 + "/90" : "") +
+                              (modelData.nailedRisk ? " · " + modelData.nailedLabel : "") +
+                              (modelData.regressionLabel ? " · " + modelData.regressionLabel : "") +
                               (modelData.dreamteam ? " · dream team" : "")
                         color: root.dimForeground
                         font.family: root.contentFontFamily

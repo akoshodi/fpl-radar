@@ -26,8 +26,17 @@ function _isFlagStatus(status) {
     return status === "i" || status === "d" || status === "s" || status === "u"
 }
 
+function _cardRisk(el, gw) {
+    if (!el) return null
+    var yc = Number(el.yellow_cards || 0)
+    var g = (gw !== null && gw !== undefined) ? Number(gw) : 1
+    if (g <= 19 && yc === 4) return { yellowCards: yc, note: "4 YC (1 from ban)" }
+    if (g <= 32 && yc === 9) return { yellowCards: yc, note: "9 YC (1 from 2-match ban)" }
+    return null
+}
+
 function computeLineupCheck(picksData, bootstrapData, fixturesData, gw) {
-    var empty = { captain: null, vice: null, risks: [], allClear: true }
+    var empty = { captain: null, vice: null, risks: [], cardRisks: [], allClear: true }
     if (!picksData || !picksData.picks || !bootstrapData) return empty
 
     var players = {}
@@ -143,5 +152,17 @@ function computeLineupCheck(picksData, bootstrapData, fixturesData, gw) {
     var tagRank = { C: 0, VC: 1, "": 2 }
     risks.sort(function (a, b) { return tagRank[a.tag] - tagRank[b.tag] })
 
-    return { captain: captain, vice: vice, risks: risks, allClear: risks.length === 0 }
+    var cardRisks = []
+    for (var c = 0; c < picks.length; c++) {
+        var cr = _cardRisk(players[picks[c].element], gw)
+        if (!cr) continue
+        cardRisks.push({
+            playerName: nameOf(picks[c]),
+            yellowCards: cr.yellowCards,
+            note: cr.note,
+            onBench: Number(picks[c].position || 0) > 11
+        })
+    }
+
+    return { captain: captain, vice: vice, risks: risks, cardRisks: cardRisks, allClear: risks.length === 0 }
 }

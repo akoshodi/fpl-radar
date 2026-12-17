@@ -109,6 +109,60 @@ function _strengthBounds(bootstrap) {
     }
 }
 
+function _setPieceTags(el) {
+    var tags = []
+    if (!el) return tags
+    if (el.penalties_order === 1) tags.push("PEN")
+    if (el.corners_and_indirect_freekicks_order === 1) tags.push("COR")
+    if (el.direct_freekicks_order === 1) tags.push("FK")
+    return tags
+}
+
+function _nailedness(el, elapsed) {
+    if (!el || elapsed < 3) return { startPct: null, risk: false, label: "" }
+    var starts = Number(el.starts || 0)
+    var mins = Number(el.minutes || 0)
+    var pct = Math.min(100, Math.round((starts / elapsed) * 100))
+    var minsPerStart = starts > 0 ? Math.round(mins / starts) : 0
+    if (pct < 60) return { startPct: pct, risk: true, label: "rotation (" + pct + "% starts)" }
+    if (pct >= 80 && minsPerStart >= 75) return { startPct: pct, risk: false, label: "nailed" }
+    return { startPct: pct, risk: false, label: "" }
+}
+
+function _cardRisk(el, elapsed) {
+    if (!el) return ""
+    var yc = Number(el.yellow_cards || 0)
+    if (elapsed < 19 && yc === 4) return "4 YC"
+    if (elapsed < 32 && yc === 9) return "9 YC"
+    return ""
+}
+
+// Compare actual G+A against season xGI (only after >= 270 mins to avoid noise).
+function _regression(el) {
+    if (!el) return null
+    var mins = Number(el.minutes || 0)
+    if (mins < 270) return null
+    var ga = Number(el.goals_scored || 0) + Number(el.assists || 0)
+    var xgi = Number(el.expected_goal_involvements || 0)
+    if (xgi <= 0) return null
+    var delta = ga - xgi
+    if (delta >= 2.5 && ga / xgi >= 1.45) {
+        return { type: "over", label: "running hot (" + ga + " G+A vs " + xgi.toFixed(1) + " xGI)" }
+    }
+    if (delta <= -2.0 && xgi >= 2.5) {
+        return { type: "under", label: "due returns (" + ga + " G+A vs " + xgi.toFixed(1) + " xGI)" }
+    }
+    return null
+}
+
+function _defconNotable(el, pos) {
+    var d = Number(el && el.defensive_contribution_per_90 || 0)
+    if (d <= 0) return null
+    if (pos === "DEF" && d >= 8.0) return Math.round(d * 10) / 10
+    if ((pos === "MID" || pos === "FWD") && d >= 9.5) return Math.round(d * 10) / 10
+    return null
+}
+
 // ---------------------------------------------------------------- squad rows
 
 // bootstrap, ownPicks, live ({gameweek, rows}), fixtures, eliteByElement,
@@ -155,6 +209,12 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
                 bounds: bounds
             })
         }
+        var setPieces = _setPieceTags(el)
+        var nailed = _nailedness(el, elapsed)
+        var cardRisk = _cardRisk(el, elapsed)
+        var reg = _regression(el)
+        var xgiPer90 = Math.round(Number(el.expected_goal_involvements_per_90 || 0) * 100) / 100
+        var defconPer90 = _defconNotable(el, pos)
 
         rows.push({
             element: pick.element,
@@ -171,11 +231,21 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
             minutes: liveRow ? liveRow.minutes : null,
             bps: liveRow ? liveRow.bps : null,
             xgi: liveRow ? liveRow.xgi : null,
+            xgiPer90: xgiPer90,
+            defconPer90: defconPer90,
+            setPieces: setPieces,
+            setPieceLabel: setPieces.join("·"),
+            nailedRisk: nailed.risk,
+            nailedLabel: nailed.label,
+            startPct: nailed.startPct,
+            cardRisk: cardRisk,
+            regressionType: reg ? reg.type : "",
+            regressionLabel: reg ? reg.label : "",
             ict: liveRow ? liveRow.ict : null,
             dreamteam: liveRow ? liveRow.dreamteam : false,
             cost: _fmtCost(cost),
             nowCost: cost,
-            costDelta: prev ? Number(el.now_cost || 0) - Number(prev.now_cost || 0) : 0,
+            costDelta: prev ? Number(el.now_cost || 0) - Number(prev.now_cost || 0) : Number(el.cost_change_event || 0),
             totalPoints: Number(el.total_points || 0),
             form: parseFloat(el.form) || 0,
             ppg: Math.round(ppg * 100) / 100,
@@ -333,8 +403,18 @@ function transferIdeas(bootstrap, fixtures, ownedRows, options) {
         if (row.ppg > 0 && row.ppg < floor) {
             reasons.push("low value: " + row.ppg + " pts/£m vs squad median " + median)
         }
+        if (row.isStarter && row.nailedRisk && elapsed >= 4) {
+            reasons.push(row.nailedLabel)
+        }
+        if (row.regressionType === "over") {
+            var rowAvgFdr = 0
+            for (var rf = 0; rf < (row.run || []).length; rf++) rowAvgFdr += row.run[rf].fdr
+            rowAvgFdr = (row.run && row.run.length) ? rowAvgFdr / row.run.length : 3
+            if (rowAvgFdr >= 3.5) reasons.push(row.regressionLabel + " + tough run")
+        }
         if (row.costDelta < 0) reasons.push("price falling")
         if (!reasons.length) continue
+        if (row.cardRisk) reasons.push(row.cardRisk + " (1 from ban)")
         sellPositions[row.position] = true
         out.sells.push({
             element: row.element,
@@ -370,6 +450,10 @@ function transferIdeas(bootstrap, fixtures, ownedRows, options) {
         if ((ownedTeams[el.team] || 0) >= 3) continue
         var total = Number(el.total_points || 0)
         if (total <= 0) continue
+        // Filter out cameo / heavy rotation players once season has enough games.
+        if (elapsed >= 4 && el.minutes !== undefined && el.minutes !== null && Number(el.minutes) > 0 && Number(el.minutes) < elapsed * 45) {
+            continue
+        }
         var costM = (Number(el.now_cost || 0) / 10) || 1
         var ppg = (total / elapsed) / costM
         var form = parseFloat(el.form) || 0
@@ -389,10 +473,23 @@ function transferIdeas(bootstrap, fixtures, ownedRows, options) {
         avgFdr = run.length ? avgFdr / run.length : 3
         var globalPct = parseFloat(el.selected_by_percent) || 0
         var elitePct = (options.eliteByElement && options.eliteByElement[el.id] !== undefined) ? options.eliteByElement[el.id] : null
-        // Blend season value (ppg), recent form per £m, fixture ease, and elite backing.
-        var score = (ppg * 2.0) + (formPerM * 1.5) + ((3.5 - avgFdr) * 0.8) + (elitePct !== null ? (elitePct - globalPct) / 40 : 0)
+        var xgi90 = Number(el.expected_goal_involvements_per_90 || 0)
+        var defcon90 = _defconNotable(el, p)
+        var isPen = el.penalties_order === 1
+        var reg = _regression(el)
+        // Blend season value (ppg), recent form per £m, fixture ease, underlying xGI/DefCon, pens, regression & elite backing.
+        var score = (ppg * 2.0) + (formPerM * 1.5) + ((3.5 - avgFdr) * 0.8)
+            + (attacking ? xgi90 * 1.8 : 0)
+            + (defcon90 !== null ? (defcon90 / 10) * 0.7 : 0)
+            + (isPen ? 0.45 : 0)
+            + (reg && reg.type === "under" ? 0.5 : (reg && reg.type === "over" ? -0.35 : 0))
+            + (elitePct !== null ? (elitePct - globalPct) / 40 : 0)
         var reasonParts = [ppg.toFixed(1) + " pts/£m"]
         if (form > 0) reasonParts.push("form " + form.toFixed(1))
+        if (isPen) reasonParts.push("PEN")
+        if (attacking && xgi90 >= 0.35) reasonParts.push("xGI " + xgi90.toFixed(2) + "/90")
+        if (defcon90 !== null) reasonParts.push("DefCon " + defcon90 + "/90")
+        if (reg && reg.type === "under") reasonParts.push("due returns")
         reasonParts.push("next 4 FDR " + avgFdr.toFixed(1))
         if (run.length && run[0].bucket <= 2) reasonParts.unshift("easy vs " + run[0].opp)
         if (elitePct !== null && elitePct - globalPct >= 15) reasonParts.push("elite +" + Math.round(elitePct - globalPct) + "%")

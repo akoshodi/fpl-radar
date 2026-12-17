@@ -473,7 +473,7 @@ function lineupCheck() {
     if (!bs || !bs.data || !op || !op.data) {
         return { captain: { playerName: "—", risk: false, note: "not set" },
                  vice: { playerName: "—", risk: false, note: "not set" },
-                 risks: [], allClear: true }
+                 risks: [], cardRisks: [], allClear: true }
     }
     var fx = state.cache.fixtures && state.cache.fixtures.data ? state.cache.fixtures.data : null
     var r = Lineup.computeLineupCheck(op.data, bs.data, fx, op.gameweek)
@@ -481,6 +481,7 @@ function lineupCheck() {
     // null heads; the panel tests .risk instead.
     if (!r.captain) r.captain = { playerName: "—", risk: false, note: "not set" }
     if (!r.vice) r.vice = { playerName: "—", risk: false, note: "not set" }
+    if (!r.cardRisks) r.cardRisks = []
     return r
 }
 
@@ -992,7 +993,10 @@ function init(storageAdapter) {
 }
 
 function needsBootstrapRefresh() {
-    return !_isFresh(state.cache.bootstrapStatic, TTL_MS.bootstrapStatic)
+    if (!_isFresh(state.cache.bootstrapStatic, TTL_MS.bootstrapStatic)) return true
+    var els = state.cache.bootstrapStatic && state.cache.bootstrapStatic.data && state.cache.bootstrapStatic.data.elements
+    if (els && els.length > 0 && els[0].expected_goal_involvements === undefined) return true
+    return false
 }
 
 function needsOwnPicksRefresh() {
