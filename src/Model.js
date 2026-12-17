@@ -84,6 +84,13 @@ function setNowOverride(msOrNull) { _nowOverride = msOrNull }
 var _storage = null  // { load: function() -> string|null, save: function(string) }
 function setStorage(adapter) { _storage = adapter }
 
+// Monotonic counter bumped only when cached data or settings actually change.
+// Panel.qml binds expensive getters to dataVersion() instead of the 1s
+// countdown tick so static tables aren't recomputed every second.
+var _dataVersion = 0
+function dataVersion() { return _dataVersion }
+function _bumpData() { _dataVersion++ }
+
 
 // Disk snapshot API (called by the QML FileView adapter).
 function snapshotJson() { return JSON.stringify(Slim.snapshot(state)) }
@@ -110,10 +117,12 @@ function restoreSnapshot(jsonOrObj) {
     if (eid && state.cache.entryHistory) state.cache.entryHistory.entryId = eid
     if (eid && state.cache.entryTransfers) state.cache.entryTransfers.entryId = eid
     state.form = restored.form || {}
+    _bumpData()
     return true
 }
 
 function persist() {
+    _bumpData()
     if (!_storage || !_storage.save) return
     try { _storage.save(snapshotJson()) } catch (e) { /* never crash UI on save */ }
 }
@@ -272,8 +281,10 @@ function liveSummaryText(_tick) {
         if (fb !== null) return gwLabel + ": " + fb + " pts" + stale
         return gwLabel + ": --" + stale
     }
-    if (isLive(_tick)) return gwLabel + " Live: " + pts + " pts" + stale
-    return gwLabel + ": " + pts + " pts" + stale
+    var hit = ownGwTransferCost()
+    var hitSuffix = hit > 0 ? " (-" + hit + " hit)" : ""
+    if (isLive(_tick)) return gwLabel + " Live: " + pts + " pts" + hitSuffix + stale
+    return gwLabel + ": " + pts + " pts" + hitSuffix + stale
 }
 
 function deadlineText(_tick) {
@@ -339,29 +350,39 @@ function computeLivePoints(picksData, liveData) {
     return total
 }
 
-// entry_history.total_points embedded in the picks response — the last
-// confirmed total; used when no live data is available (pre-kickoff,
-// finished GW, or offline with cached picks).
+// entry_history.points embedded in the picks response — the confirmed GW
+// total (distinct from entry_history.total_points, which is the season sum).
 function _picksFallbackPoints() {
     var op = state.cache.ownPicks
-    if (op && op.data && op.data.entry_history && typeof op.data.entry_history.total_points === "number") {
-        return op.data.entry_history.total_points
+    if (op && op.data && op.data.entry_history) {
+        if (typeof op.data.entry_history.points === "number") return op.data.entry_history.points
+        if (typeof op.data.entry_history.total_points === "number") return op.data.entry_history.total_points
     }
     return null
 }
 
-// Best available points figure for the cached picks' gameweek:
-// live calc when fresh live data matches the picks GW, else the
-// confirmed entry_history total. Null when no usable cache exists.
+function ownGwTransferCost() {
+    var op = state.cache.ownPicks
+    if (op && op.data && op.data.entry_history && typeof op.data.entry_history.event_transfers_cost === "number") {
+        return op.data.entry_history.event_transfers_cost
+    }
+    return 0
+}
+
+// Best available net GW points figure for the cached picks' gameweek:
+// live calc when fresh live data matches the picks GW, else the confirmed
+// entry_history GW points, minus any transfer hit cost.
 function ownGwPoints() {
     var op = state.cache.ownPicks
     if (!op || !op.data) return null
+    var gross = null
     var le = state.cache.liveEvent
     if (le && le.slim && op.gameweek && le.gameweek === op.gameweek) {
-        var live = computeLivePoints(op.data, le.slim)
-        if (live !== null) return live
+        gross = computeLivePoints(op.data, le.slim)
     }
-    return _picksFallbackPoints()
+    if (gross === null) gross = _picksFallbackPoints()
+    if (gross === null) return null
+    return gross - ownGwTransferCost()
 }
 
 // ---- Panel getters: Squad news (Phase 2) ----
@@ -615,14 +636,18 @@ function recordFormFromLive(slim, gw) {
     for (var i = 0; i < slim.rows.length; i++) {
         var r = slim.rows[i]
         var series = state.form[r.id] || []
-        var already = false
+        var entry = { gw: gw, pts: r.pts, bps: r.bps, xgi: r.xgi, ict: r.ict, minutes: r.minutes }
+        var idx = -1
         for (var k = 0; k < series.length; k++) {
-            if (series[k].gw === gw) { already = true; break }
+            if (series[k].gw === gw) { idx = k; break }
         }
-        if (already) continue
-        series.push({ gw: gw, pts: r.pts, bps: r.bps, xgi: r.xgi, ict: r.ict, minutes: r.minutes })
-        series.sort(function (a, b) { return a.gw - b.gw })
-        if (series.length > FORM_MAX_GWS) series = series.slice(series.length - FORM_MAX_GWS)
+        if (idx >= 0) {
+            series[idx] = entry
+        } else {
+            series.push(entry)
+            series.sort(function (a, b) { return a.gw - b.gw })
+            if (series.length > FORM_MAX_GWS) series = series.slice(series.length - FORM_MAX_GWS)
+        }
         state.form[r.id] = series
     }
 }
@@ -742,29 +767,66 @@ var CHIP_LABELS = {
     "3xc": "Triple Captain"
 }
 
-// Pure: derive chip rows from raw /entry/{id}/history/ data.
-// Each row: { name, chip, used, usedEvent } — always all four chips,
-// ordered Wildcard / Free Hit / Bench Boost / Triple Captain. Unknown
-// entries in the payload are ignored so an API shape change degrades to
-// "available" rather than crashing.
-function computeChipStatus(historyData) {
-    var usedByChip = {}
+// First-half chips expire after GW19; second-half chips open from GW20.
+var CHIP_HALF_SPLIT_GW = 19
+
+function _chipHalfSplit(bootstrapData) {
+    var chips = (bootstrapData && bootstrapData.chips) || []
+    for (var i = 0; i < chips.length; i++) {
+        var ch = chips[i]
+        if (ch && ch.name === "wildcard" && ch.start_event === 1 && ch.stop_event) {
+            return Number(ch.stop_event)
+        }
+    }
+    return CHIP_HALF_SPLIT_GW
+}
+
+// Pure: derive chip rows from raw /entry/{id}/history/ data, aware of
+// FPL's two-sets-of-chips rule (1st half GW1–19, 2nd half GW20–38).
+// Each row: { name, chip, used, usedEvent, half, firstHalfEvent, expiresGw, statusText }.
+function computeChipStatus(historyData, currentGw, bootstrapData) {
+    var splitGw = _chipHalfSplit(bootstrapData)
+    var gw = (currentGw !== null && currentGw !== undefined) ? Number(currentGw) : 1
+    var secondHalf = gw > splitGw
+    var usedFirst = {}
+    var usedSecond = {}
     var chips = (historyData && historyData.chips) || []
     for (var i = 0; i < chips.length; i++) {
         var c = chips[i]
         if (!c || !c.name) continue
         if (ALL_CHIPS.indexOf(c.name) === -1) continue
-        // Keep the earliest event if a chip somehow appears twice.
-        if (usedByChip[c.name] === undefined) usedByChip[c.name] = c.event !== undefined ? c.event : null
+        var ev = c.event !== undefined && c.event !== null ? Number(c.event) : null
+        if (ev !== null && ev > splitGw) {
+            if (usedSecond[c.name] === undefined) usedSecond[c.name] = ev
+        } else {
+            if (usedFirst[c.name] === undefined) usedFirst[c.name] = ev
+        }
     }
     var rows = []
     for (var j = 0; j < ALL_CHIPS.length; j++) {
         var chip = ALL_CHIPS[j]
+        var used = secondHalf ? (usedSecond[chip] !== undefined) : (usedFirst[chip] !== undefined)
+        var usedEvent = secondHalf
+            ? (usedSecond[chip] !== undefined ? usedSecond[chip] : null)
+            : (usedFirst[chip] !== undefined ? usedFirst[chip] : null)
+        var expiresGw = (!secondHalf && !used) ? splitGw : null
+        var statusText
+        if (used) {
+            statusText = usedEvent !== null ? "USED GW" + usedEvent : "USED"
+        } else if (!secondHalf && (splitGw - gw) <= 3) {
+            statusText = "READY (expires GW" + splitGw + ")"
+        } else {
+            statusText = secondHalf ? "READY (2nd half)" : "READY (1st half)"
+        }
         rows.push({
             name: CHIP_LABELS[chip],
             chip: chip,
-            used: usedByChip[chip] !== undefined,
-            usedEvent: usedByChip[chip] !== undefined ? usedByChip[chip] : null
+            used: used,
+            usedEvent: usedEvent,
+            half: secondHalf ? 2 : 1,
+            firstHalfEvent: usedFirst[chip] !== undefined ? usedFirst[chip] : null,
+            expiresGw: expiresGw,
+            statusText: statusText
         })
     }
     return rows
@@ -773,7 +835,7 @@ function computeChipStatus(historyData) {
 function chipStatus() {
     var eh = state.cache.entryHistory
     if (!eh || !eh.data) return []
-    return computeChipStatus(eh.data)
+    return computeChipStatus(eh.data, displayGameweek(), _bootstrapData())
 }
 
 function chipState() {

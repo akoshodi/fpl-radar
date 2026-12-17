@@ -16,10 +16,21 @@
 // where 1 is easy. xG-family fields come from the live endpoint's
 // expected_* stats; they are null until we have a gameweek's live data.
 
-var POS_NAME = { G: "GK", D: "DEF", M: "MID", F: "FWD" }
-// Keys MUST match POS_NAME's values — these are compared against squad row
-// positions to find which slots are short.
-var POS_LIMIT = { GK: 2, DEF: 5, MID: 5, FWD: 3 }
+var ELEMENT_TYPE_NAME = { 1: "GK", 2: "DEF", 3: "MID", 4: "FWD" }
+var LEGACY_POS_NAME = { G: "GK", D: "DEF", M: "MID", F: "FWD" }
+
+function _posOf(el) {
+    if (!el) return "MID"
+    if (el.element_type !== undefined && el.element_type !== null && ELEMENT_TYPE_NAME[el.element_type]) {
+        return ELEMENT_TYPE_NAME[el.element_type]
+    }
+    if (el.position && LEGACY_POS_NAME[el.position]) return LEGACY_POS_NAME[el.position]
+    return "MID"
+}
+
+function _isAttackingPos(pos) {
+    return pos === "MID" || pos === "FWD"
+}
 
 // ------------------------------------------------------------------ helpers
 
@@ -68,6 +79,36 @@ function _fdrBucket(v) {
     return b
 }
 
+function _strengthBounds(bootstrap) {
+    var tms = (bootstrap && bootstrap.teams) || []
+    var defMin = Infinity, defMax = -Infinity
+    var attMin = Infinity, attMax = -Infinity
+    for (var i = 0; i < tms.length; i++) {
+        var s = tms[i] && tms[i].strength
+        if (!s) continue
+        var ds = [s.defence_home, s.defence_away]
+        var as = [s.attack_home, s.attack_away]
+        for (var d = 0; d < ds.length; d++) {
+            var dv = Number(ds[d])
+            if (!isNaN(dv) && dv > 0) {
+                if (dv < defMin) defMin = dv
+                if (dv > defMax) defMax = dv
+            }
+        }
+        for (var a = 0; a < as.length; a++) {
+            var av = Number(as[a])
+            if (!isNaN(av) && av > 0) {
+                if (av < attMin) attMin = av
+                if (av > attMax) attMax = av
+            }
+        }
+    }
+    return {
+        defMin: defMin, defMax: defMax,
+        attMin: attMin, attMax: attMax
+    }
+}
+
 // ---------------------------------------------------------------- squad rows
 
 // bootstrap, ownPicks, live ({gameweek, rows}), fixtures, eliteByElement,
@@ -81,8 +122,9 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
     var liveById = _liveById(live)
     var elapsed = _elapsedGameweeks(bootstrap)
     var formHistory = form || {}
-    // One fixture-run per distinct team, shared by every player from it:
-    // the panel redraws every second, so this must not be per-player work.
+    var bounds = _strengthBounds(bootstrap)
+    // Cache fixture runs per (teamId + attack/defence) so players sharing
+    // a team and role reuse the same computation.
     var runMemo = {}
 
     for (var i = 0; i < ownPicks.picks.length; i++) {
@@ -90,6 +132,8 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
         var el = els[pick.element]
         if (!el) continue
         var team = tms[el.team] || {}
+        var pos = _posOf(el)
+        var attacking = _isAttackingPos(pos)
         var cost = Number(el.now_cost || 0)
         var ppg = cost > 0 ? (Number(el.total_points || 0) / elapsed) / (cost / 10) : 0
         var liveRow = liveById[pick.element] || null
@@ -99,9 +143,17 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
             ? eliteByElement[pick.element] : null
         var globalPct = parseFloat(el.selected_by_percent) || 0
         var mult = Number(pick.multiplier || 0)
-        var pts = liveRow ? liveRow.pts : _lastKnownPoints(series)
-        if (runMemo[el.team] === undefined) {
-            runMemo[el.team] = fixtureRun(bootstrap, fixtures, el.team, fromGw, 4)
+        var pts = liveRow
+            ? liveRow.pts
+            : (el.event_points !== undefined && el.event_points !== null
+                ? Number(el.event_points)
+                : _lastKnownPoints(series))
+        var runKey = el.team + ":" + (attacking ? "att" : "def")
+        if (runMemo[runKey] === undefined) {
+            runMemo[runKey] = fixtureRun(bootstrap, fixtures, el.team, fromGw, 4, {
+                attacking: attacking,
+                bounds: bounds
+            })
         }
 
         rows.push({
@@ -109,7 +161,7 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
             playerName: el.web_name,
             team: team.short_name || "",
             teamId: el.team,
-            position: POS_NAME[el.position] || "MID",
+            position: pos,
             isStarter: Number(pick.position || 0) <= 11,
             isCaptain: !!pick.is_captain,
             isVice: !!pick.is_vice_captain,
@@ -122,11 +174,13 @@ function squadRows(bootstrap, ownPicks, live, fixtures, eliteByElement, prevBoot
             ict: liveRow ? liveRow.ict : null,
             dreamteam: liveRow ? liveRow.dreamteam : false,
             cost: _fmtCost(cost),
+            nowCost: cost,
             costDelta: prev ? Number(el.now_cost || 0) - Number(prev.now_cost || 0) : 0,
             totalPoints: Number(el.total_points || 0),
+            form: parseFloat(el.form) || 0,
             ppg: Math.round(ppg * 100) / 100,
             formSeries: series.map(function (f) { return f.pts }),
-            run: runMemo[el.team],
+            run: runMemo[runKey],
             elitePct: elitePct,
             globalPct: Math.round(globalPct * 10) / 10,
             differential: elitePct === null ? null : Math.round((elitePct - globalPct) * 10) / 10,
@@ -149,80 +203,130 @@ function _lastKnownPoints(series) {
 
 // ---------------------------------------------------------------- fixture run
 
-// Next `n` gameweeks for a team: [{ gw, opp, home, fdr, bucket }]
-function fixtureRun(bootstrap, fixtures, teamId, fromGw, n) {
+// Next `n` unplayed gameweeks for a team (including all matches in a DGW):
+// [{ gw, opp, home, fdr, bucket, isDouble }]
+function fixtureRun(bootstrap, fixtures, teamId, fromGw, n, options) {
     n = Math.max(1, n || 5)
+    options = options || {}
     var out = []
     if (!bootstrap) return out
     var tms = _indexTeams(bootstrap)
     var list = _indexFixtures(fixtures)
+    var bounds = options.bounds || _strengthBounds(bootstrap)
     var from = (fromGw === null || fromGw === undefined) ? 1 : fromGw
     var gw = from
+    var gwsFound = 0
     var guard = 0
-    while (out.length < n && guard < 40) {
+    while (gwsFound < n && guard < 40) {
         guard++
-        var found = null
+        var matches = []
         for (var i = 0; i < list.length; i++) {
             var f = list[i]
             if (!f || f.event !== gw) continue
             if (f.finished) continue   // a "next fixtures" run skips played GWs
-            if (f.team_h === teamId || f.team_a === teamId) { found = f; break }
+            if (f.team_h === teamId || f.team_a === teamId) matches.push(f)
         }
-        if (found) {
-            var home = found.team_h === teamId
-            var oppId = home ? found.team_a : found.team_h
-            var opp = tms[oppId] || {}
-            var fdr = _combinedFdr(tms[teamId], opp, home)
-            out.push({
-                gw: gw,
-                opp: opp.short_name || "?",
-                home: home,
-                fdr: fdr,
-                bucket: _fdrBucket(fdr)
-            })
+        if (matches.length > 0) {
+            gwsFound++
+            var isDouble = matches.length >= 2
+            for (var m = 0; m < matches.length; m++) {
+                var fx = matches[m]
+                var home = fx.team_h === teamId
+                var oppId = home ? fx.team_a : fx.team_h
+                var opp = tms[oppId] || {}
+                var fdr = _fixtureFdr(fx, opp, home, options.attacking, bounds)
+                out.push({
+                    gw: gw,
+                    opp: opp.short_name || "?",
+                    home: home,
+                    fdr: fdr,
+                    bucket: _fdrBucket(fdr),
+                    isDouble: isDouble
+                })
+            }
         }
         gw++
     }
     return out
 }
 
-// FPL-style difficulty: average of your side's attacking strength and the
-// opponent's defending strength for the matching home/away split. 1 easy.
-function _combinedFdr(me, opp, isHome) {
-    if (!me || !opp || !me.strength || !opp.strength) return 3
-    var mine = isHome ? me.strength.attack_home : me.strength.attack_away
-    var theirs = isHome ? opp.strength.defence_away : opp.strength.defence_home
-    mine = Number(mine || 3)
-    theirs = Number(theirs || 3)
-    if (isNaN(mine) || isNaN(theirs)) return 3
-    return Math.round(((mine + theirs) / 2) * 10) / 10
+// Position-aware 1–5 fixture difficulty (1 easy, 5 very hard).
+// Uses opponent's Elo-style strength (defence for attackers, attack for
+// defenders) normalized across the 20 teams to 1–5; falls back to FPL's
+// official team_h_difficulty / team_a_difficulty, then raw 1–5 values.
+function _fixtureFdr(fixture, opp, isHome, isAttacking, bounds) {
+    // 1. Position-specific normalized strength when real FPL ratings (~1000–1400) exist.
+    if (opp && opp.strength && bounds) {
+        var raw, lo, hi
+        if (isAttacking === true) {
+            // Opponent playing away defends against our home attack, and vice versa.
+            raw = Number(isHome ? opp.strength.defence_away : opp.strength.defence_home)
+            lo = bounds.defMin
+            hi = bounds.defMax
+        } else if (isAttacking === false) {
+            raw = Number(isHome ? opp.strength.attack_away : opp.strength.attack_home)
+            lo = bounds.attMin
+            hi = bounds.attMax
+        } else {
+            var dRaw = Number(isHome ? opp.strength.defence_away : opp.strength.defence_home)
+            var aRaw = Number(isHome ? opp.strength.attack_away : opp.strength.attack_home)
+            if (!isNaN(dRaw) && !isNaN(aRaw)) {
+                raw = (dRaw + aRaw) / 2
+                lo = (bounds.defMin + bounds.attMin) / 2
+                hi = (bounds.defMax + bounds.attMax) / 2
+            }
+        }
+        if (raw !== undefined && !isNaN(raw)) {
+            if (hi > 10 && hi > lo) {
+                var scaled = 1 + 4 * ((raw - lo) / (hi - lo))
+                if (scaled < 1) scaled = 1
+                if (scaled > 5) scaled = 5
+                return Math.round(scaled * 10) / 10
+            }
+            if (raw >= 1 && raw <= 5) return Math.round(raw * 10) / 10
+        }
+    }
+    // 2. Official 1–5 FDR from /fixtures/.
+    if (fixture) {
+        var official = isHome ? fixture.team_h_difficulty : fixture.team_a_difficulty
+        if (official !== null && official !== undefined && !isNaN(Number(official))) {
+            return Math.round(Number(official) * 10) / 10
+        }
+    }
+    return 3
 }
 
 // ---------------------------------------------------------------- transfers
 
 // Sells and buys with a one-line reason each.
-// ownedRows: output of squadRows. Options: { limit, eliteByElement, minGames }
+// ownedRows: output of squadRows. Options: { limit, eliteByElement, fromGw }
 function transferIdeas(bootstrap, fixtures, ownedRows, options) {
     options = options || {}
     var limit = options.limit || 5
     var out = { sells: [], buys: [] }
-    if (!bootstrap || !ownedRows) return out
+    if (!bootstrap || !ownedRows || !ownedRows.length) return out
     var elapsed = _elapsedGameweeks(bootstrap)
     if (elapsed < 2) return out  // too early to say anything honest
     var tms = _indexTeams(bootstrap)
     var els = bootstrap.elements || []
+    var bounds = _strengthBounds(bootstrap)
 
     // ---- sells: relative to the squad's own value, not a magic number.
     // "Poor value" only means something next to what the rest of the squad
-    // returns per million; elite-fading and falling prices stand alone.
+    // returns per million; elite-fading, unavailability, and falling prices
+    // stand alone.
     var values = []
     for (var v = 0; v < ownedRows.length; v++) if (ownedRows[v].ppg > 0) values.push(ownedRows[v].ppg)
     values.sort(function (a, b) { return a - b })
     var median = values.length ? values[Math.floor(values.length / 2)] : 0
-    var floor = median * 0.4
+    var floor = median * 0.45
+    var sellPositions = {}
     for (var s = 0; s < ownedRows.length; s++) {
         var row = ownedRows[s]
         var reasons = []
+        if (row.status === "i" || row.status === "s" || row.status === "u") {
+            reasons.push(row.status === "s" ? "suspended" : (row.status === "u" ? "unavailable" : "injured"))
+        }
         if (row.differential !== null && row.differential <= -10) {
             reasons.push("elites fading (" + row.elitePct + "% own vs " + row.globalPct + "% global)")
         }
@@ -231,6 +335,7 @@ function transferIdeas(bootstrap, fixtures, ownedRows, options) {
         }
         if (row.costDelta < 0) reasons.push("price falling")
         if (!reasons.length) continue
+        sellPositions[row.position] = true
         out.sells.push({
             element: row.element,
             playerName: row.playerName,
@@ -240,49 +345,57 @@ function transferIdeas(bootstrap, fixtures, ownedRows, options) {
             reason: reasons.join(" · ")
         })
     }
-    out.sells.sort(function (a, b) { return (a.reason.length - b.reason.length) })
+    out.sells.sort(function (a, b) { return b.reason.length - a.reason.length })
 
-    // ---- buys: positions we are short on, best value first
-    var ownedByPos = {}
+    // ---- buys: target positions of flagged sells; if none are flagged,
+    // target all outfield positions (DEF/MID/FWD) for market upgrades.
     var ownedTeams = {}
     var ownedIds = {}
     for (var o = 0; o < ownedRows.length; o++) {
         var r = ownedRows[o]
-        ownedByPos[r.position] = (ownedByPos[r.position] || 0) + 1
-        var tmEl = null
-        for (var z = 0; z < els.length; z++) if (els[z].id === r.element) tmEl = els[z]
-        if (tmEl) ownedTeams[tmEl.team] = (ownedTeams[tmEl.team] || 0) + 1
+        ownedTeams[r.teamId] = (ownedTeams[r.teamId] || 0) + 1
         ownedIds[r.element] = true
     }
-    var needs = []
-    var pos
-    for (pos in POS_LIMIT) {
-        var have = ownedByPos[pos] || 0
-        if (have < POS_LIMIT[pos]) needs.push(pos)
-    }
-    if (!needs.length) return out
+    var targetPositions = Object.keys(sellPositions)
+    if (!targetPositions.length) targetPositions = ["DEF", "MID", "FWD"]
 
+    var runMemo = {}
     var candidates = []
     for (var i = 0; i < els.length; i++) {
         var el = els[i]
         if (ownedIds[el.id]) continue
-        var p = POS_NAME[el.position] || "MID"
-        if (needs.indexOf(p) === -1) continue
+        if (el.status && el.status !== "a") continue  // don't recommend flagged players
+        var p = _posOf(el)
+        if (targetPositions.indexOf(p) === -1) continue
         if ((ownedTeams[el.team] || 0) >= 3) continue
         var total = Number(el.total_points || 0)
         if (total <= 0) continue
-        var ppg = (total / elapsed) / (Number(el.now_cost || 0) / 10 || 1)
-        if (ppg < 1.0) continue   // noise floor: two GWs of existence, not a return
-        var run = fixtureRun(bootstrap, fixtures, el.team, options.fromGw || 1, 4)
+        var costM = (Number(el.now_cost || 0) / 10) || 1
+        var ppg = (total / elapsed) / costM
+        var form = parseFloat(el.form) || 0
+        var formPerM = form / costM
+        if (ppg < 0.6 && form < 4.0) continue
+        var attacking = _isAttackingPos(p)
+        var runKey = el.team + ":" + (attacking ? "att" : "def")
+        if (runMemo[runKey] === undefined) {
+            runMemo[runKey] = fixtureRun(bootstrap, fixtures, el.team, options.fromGw || 1, 4, {
+                attacking: attacking,
+                bounds: bounds
+            })
+        }
+        var run = runMemo[runKey]
         var avgFdr = 0
         for (var r2 = 0; r2 < run.length; r2++) avgFdr += run[r2].fdr
         avgFdr = run.length ? avgFdr / run.length : 3
         var globalPct = parseFloat(el.selected_by_percent) || 0
         var elitePct = (options.eliteByElement && options.eliteByElement[el.id] !== undefined) ? options.eliteByElement[el.id] : null
-        var score = ppg * 2 - avgFdr + (elitePct !== null ? (elitePct - globalPct) / 50 : 0)
-        var reasonParts = [ppg.toFixed(1) + " pts/£m", "next 4 avg difficulty " + avgFdr.toFixed(1)]
-        if (run.length && run[0].bucket <= 2) reasonParts.unshift("easy run vs " + run[0].opp)
-        if (elitePct !== null && elitePct - globalPct >= 15) reasonParts.push("elite favourite (+" + Math.round(elitePct - globalPct) + "%)")
+        // Blend season value (ppg), recent form per £m, fixture ease, and elite backing.
+        var score = (ppg * 2.0) + (formPerM * 1.5) + ((3.5 - avgFdr) * 0.8) + (elitePct !== null ? (elitePct - globalPct) / 40 : 0)
+        var reasonParts = [ppg.toFixed(1) + " pts/£m"]
+        if (form > 0) reasonParts.push("form " + form.toFixed(1))
+        reasonParts.push("next 4 FDR " + avgFdr.toFixed(1))
+        if (run.length && run[0].bucket <= 2) reasonParts.unshift("easy vs " + run[0].opp)
+        if (elitePct !== null && elitePct - globalPct >= 15) reasonParts.push("elite +" + Math.round(elitePct - globalPct) + "%")
         candidates.push({
             element: el.id,
             playerName: el.web_name,
@@ -303,27 +416,49 @@ function transferIdeas(bootstrap, fixtures, ownedRows, options) {
 // ---------------------------------------------------------------- chips
 
 // Best Bench Boost / Triple Captain windows from the blank/double plan.
+// Bench Boost counts ALL 15 owned players doubling (bench matters most!).
+// Triple Captain looks for a double involving a high-scoring attacker.
 function chipWindows(plan, ownedRows) {
     var out = { benchBoost: null, tripleCaptain: null }
-    if (!plan || !plan.length) return out
-    var teams = {}
-    for (var i = 0; i < ownedRows.length; i++) {
-        var r = ownedRows[i]
-        if (r.isStarter && r.team) teams[r.team] = true
-    }
-    var bestBB = 0
+    if (!plan || !plan.length || !ownedRows || !ownedRows.length) return out
+
+    var bestBBPlayers = 0
     var bestBBgw = 0
-    var best3x = 0
+    var best3xScore = 0
     var best3xgw = 0
+    var best3xPlayer = null
+
     for (var p = 0; p < plan.length; p++) {
         var w = plan[p]
-        var ownedDoubles = 0
-        for (var d = 0; d < w.doubles.length; d++) if (teams[w.doubles[d]]) ownedDoubles++
-        if (ownedDoubles > bestBB) { bestBB = ownedDoubles; bestBBgw = w.gw }
-        if (ownedDoubles > best3x) { best3x = ownedDoubles; best3xgw = w.gw }
+        if (!w.doubles || !w.doubles.length) continue
+        var doubleSet = {}
+        for (var d = 0; d < w.doubles.length; d++) doubleSet[w.doubles[d]] = true
+
+        var doublingPlayers = 0
+        var topAttacker = null
+        for (var i = 0; i < ownedRows.length; i++) {
+            var r = ownedRows[i]
+            if (!r.team || !doubleSet[r.team]) continue
+            doublingPlayers++
+            if (_isAttackingPos(r.position)) {
+                var ceiling = Number(r.totalPoints || 0) + (Number(r.form || 0) * 5)
+                if (!topAttacker || ceiling > topAttacker.ceiling) {
+                    topAttacker = { name: r.playerName, ceiling: ceiling }
+                }
+            }
+        }
+        if (doublingPlayers > bestBBPlayers) {
+            bestBBPlayers = doublingPlayers
+            bestBBgw = w.gw
+        }
+        if (topAttacker && topAttacker.ceiling > best3xScore) {
+            best3xScore = topAttacker.ceiling
+            best3xgw = w.gw
+            best3xPlayer = topAttacker.name
+        }
     }
-    if (bestBB >= 2) out.benchBoost = { gw: bestBBgw, teams: bestBB }
-    if (best3x >= 2) out.tripleCaptain = { gw: best3xgw, teams: best3x }
+    if (bestBBPlayers >= 3) out.benchBoost = { gw: bestBBgw, players: bestBBPlayers, teams: bestBBPlayers }
+    if (best3xPlayer !== null) out.tripleCaptain = { gw: best3xgw, playerName: best3xPlayer }
     return out
 }
 

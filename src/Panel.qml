@@ -36,14 +36,30 @@ Panel {
     readonly property color urgentColor: bar ? bar.urgent : Color.urgent
     readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
 
-    // Ticks all Model bindings below (see note above). Model.refreshAll()
-    // only fetches when a TTL is stale, so this stays cheap.
+    // Countdown tick runs every second ONLY for the deadline timer and live/stale
+    // banner. Heavy data getters bind to `dataVersion`, which only changes when
+    // Model.dataVersion() bumps (on fetch, snapshot restore, or settings edit).
     property int tick: 0
+    property int dataVersion: Model.dataVersion()
+    readonly property var currentLineupCheck: Model.lineupCheck(root.dataVersion)
+    readonly property var currentSquadNews: Model.squadNews(root.dataVersion)
+    readonly property var currentSquadRows: Model.squadRows(root.dataVersion)
+    readonly property var currentCaptainCall: Model.captainCall(root.dataVersion)
+    readonly property var currentPriceWatch: Model.priceWatch(root.dataVersion)
+    readonly property var currentTransferDigest: Model.transferDigest(root.dataVersion)
+    readonly property var currentChipStatus: Model.chipStatus(root.dataVersion)
+    readonly property var currentTransferIdeas: Model.transferIdeas(root.dataVersion)
+    readonly property var currentFixturePlan: Model.fixturePlan(root.dataVersion)
+    readonly property var currentChipAdvice: Model.chipAdvice(root.dataVersion)
     Timer {
         interval: 1000
         running: opened
         repeat: true
-        onTriggered: root.tick++
+        onTriggered: {
+            root.tick++
+            var v = Model.dataVersion()
+            if (root.dataVersion !== v) root.dataVersion = v
+        }
     }
     Timer {
         interval: 60000
@@ -112,6 +128,7 @@ Panel {
 
     function refresh() {
         tick++
+        dataVersion = Model.dataVersion()
         Model.refreshAll()
     }
 
@@ -267,7 +284,7 @@ Panel {
             // Season strip: points-per-gameweek sparkline + rank movement,
             // straight from the history payload (no extra fetch, no storage).
             Column {
-                visible: root.view === "team" && Model.hasEntryId(root.tick)
+                visible: root.view === "team" && Model.hasEntryId(root.dataVersion)
                 spacing: Style.space(6)
                 width: parent.width
                 Item {
@@ -286,14 +303,14 @@ Panel {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
-                        text: Model.seasonRankLine(root.tick)
+                        text: Model.seasonRankLine(root.dataVersion)
                         color: root.dimForeground
                         font.family: root.contentFontFamily
                         font.pixelSize: Style.font.caption
                     }
                 }
                 Text {
-                    visible: Model.seasonState(root.tick) === "loading"
+                    visible: Model.seasonState(root.dataVersion) === "loading"
                     textFormat: Text.PlainText
                     text: "Loading season…"
                     color: root.dimForeground
@@ -302,10 +319,10 @@ Panel {
                 }
                 Canvas {
                     id: seasonCanvas
-                    visible: Model.seasonPoints(root.tick).length >= 2
+                    visible: Model.seasonPoints(root.dataVersion).length >= 2
                     width: parent.width
                     height: 64
-                    property var pts: Model.seasonPoints(root.tick)
+                    property var pts: Model.seasonPoints(root.dataVersion)
                     property color line: Color.accent
                     onPtsChanged: requestPaint()
                     onPaint: {
@@ -333,9 +350,9 @@ Panel {
                     }
                 }
                 Text {
-                    visible: Model.seasonState(root.tick) === "ready" && Model.seasonPoints(root.tick).length > 0
+                    visible: Model.seasonState(root.dataVersion) === "ready" && Model.seasonPoints(root.dataVersion).length > 0
                     textFormat: Text.PlainText
-                    text: "Best: " + Model.seasonBest(root.tick).points + " pts (GW" + Model.seasonBest(root.tick).gw + ")"
+                    text: "Best: " + Model.seasonBest(root.dataVersion).points + " pts (GW" + Model.seasonBest(root.dataVersion).gw + ")"
                     color: root.dimForeground
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.bodySmall
@@ -343,7 +360,7 @@ Panel {
             }
 
             Column {
-                visible: root.view === "team" && Model.lineupState(root.tick) === "ready" && !Model.lineupCheck(root.tick).allClear
+                visible: root.view === "team" && Model.lineupState(root.dataVersion) === "ready" && !root.currentLineupCheck.allClear
                 spacing: Style.space(6)
                 width: parent.width
                 Item {
@@ -362,16 +379,16 @@ Panel {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
-                        text: Model.lineupCheck(root.tick).risks.length + " risks"
+                        text: root.currentLineupCheck.risks.length + " risks"
                         color: root.urgentColor
                         font.family: root.contentFontFamily
                         font.pixelSize: Style.font.caption
                     }
                 }
                 Text {
-                    visible: Model.lineupCheck(root.tick).captain !== null && Model.lineupCheck(root.tick).captain.risk
+                    visible: root.currentLineupCheck.captain !== null && root.currentLineupCheck.captain.risk
                     textFormat: Text.PlainText
-                    text: "(C) " + Model.lineupCheck(root.tick).captain.playerName + ": " + Model.lineupCheck(root.tick).captain.note
+                    text: "(C) " + root.currentLineupCheck.captain.playerName + ": " + root.currentLineupCheck.captain.note
                     color: root.urgentColor
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.body
@@ -380,7 +397,7 @@ Panel {
                     width: parent.width
                 }
                 Repeater {
-                    model: Model.lineupCheck(root.tick).risks
+                    model: root.currentLineupCheck.risks
                     delegate: Column {
                         spacing: 2
                         width: contentScroll.width
@@ -405,7 +422,7 @@ Panel {
                 }
             }
             Text {
-                visible: root.view === "team" && Model.lineupState(root.tick) === "ready" && Model.lineupCheck(root.tick).allClear
+                visible: root.view === "team" && Model.lineupState(root.dataVersion) === "ready" && root.currentLineupCheck.allClear
                 textFormat: Text.PlainText
                 text: "Lineup check: captain, vice and XI all clear."
                 color: root.dimForeground
@@ -434,8 +451,8 @@ Panel {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
-                        text: Model.squadNewsState(root.tick) === "ready"
-                              ? (Model.squadNews(root.tick).length === 0 ? "clear" : Model.squadNews(root.tick).length + " flags")
+                        text: Model.squadNewsState(root.dataVersion) === "ready"
+                              ? (root.currentSquadNews.length === 0 ? "clear" : root.currentSquadNews.length + " flags")
                               : ""
                         color: root.dimForeground
                         font.family: root.contentFontFamily
@@ -443,7 +460,7 @@ Panel {
                     }
                 }
                 Text {
-                    visible: Model.squadNewsState(root.tick) === "need-id"
+                    visible: Model.squadNewsState(root.dataVersion) === "need-id"
                     textFormat: Text.PlainText
                     text: "Set your Team ID in Settings (gear above) to see flags for your 15."
                     color: root.dimForeground
@@ -453,7 +470,7 @@ Panel {
                     width: parent.width
                 }
                 Text {
-                    visible: Model.squadNewsState(root.tick) === "loading"
+                    visible: Model.squadNewsState(root.dataVersion) === "loading"
                     textFormat: Text.PlainText
                     text: "Loading squad news…"
                     color: root.dimForeground
@@ -461,7 +478,7 @@ Panel {
                     font.pixelSize: Style.font.body
                 }
                 Text {
-                    visible: Model.squadNewsState(root.tick) === "ready" && Model.squadNews(root.tick).length === 0
+                    visible: Model.squadNewsState(root.dataVersion) === "ready" && root.currentSquadNews.length === 0
                     textFormat: Text.PlainText
                     text: "All clear — no injury, doubt, or suspension flags in your squad."
                     color: root.dimForeground
@@ -471,7 +488,7 @@ Panel {
                     width: parent.width
                 }
                 Repeater {
-                    model: Model.squadNews(root.tick)
+                    model: root.currentSquadNews
                     delegate: Column {
                         spacing: 2
                         width: contentScroll.width
@@ -520,14 +537,14 @@ Panel {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: Model.squadState(root.tick) === "ready" ? "GW " + Model.analysisGameweek(root.tick) : ""
+                    text: Model.squadState(root.dataVersion) === "ready" ? "GW " + Model.analysisGameweek(root.dataVersion) : ""
                     color: root.dimForeground
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.caption
                 }
             }
             Text {
-                visible: Model.squadState(root.tick) === "need-id"
+                visible: Model.squadState(root.dataVersion) === "need-id"
                 textFormat: Text.PlainText
                 text: "Set your Team ID in Settings (gear) to see your squad."
                 color: root.dimForeground
@@ -537,7 +554,7 @@ Panel {
                 width: parent.width
             }
             Text {
-                visible: Model.squadState(root.tick) === "loading"
+                visible: Model.squadState(root.dataVersion) === "loading"
                 textFormat: Text.PlainText
                 text: "Loading your squad…"
                 color: root.dimForeground
@@ -546,7 +563,7 @@ Panel {
             }
             // Captaincy: the highest-leverage call of the week, stated once.
             Rectangle {
-                visible: Model.captainCall(root.tick).yourCaptain !== null
+                visible: root.currentCaptainCall.yourCaptain !== null
                 width: parent.width
                 height: captainInner.height + Style.space(12)
                 color: "transparent"
@@ -570,7 +587,7 @@ Panel {
                     }
                     Text {
                         textFormat: Text.PlainText
-                        text: Model.captainCall(root.tick).verdict
+                        text: root.currentCaptainCall.verdict
                         color: root.contentForeground
                         font.family: root.contentFontFamily
                         font.pixelSize: Style.font.body
@@ -580,8 +597,8 @@ Panel {
                     }
                     Text {
                         textFormat: Text.PlainText
-                        text: (Model.captainCall(root.tick).yourPct !== null ? "Your captain sits at " + Model.captainCall(root.tick).yourPct + "% of sampled elites. " : "") +
-                              (Model.captainCall(root.tick).leaderPct !== null ? "Consensus leader: " + Model.captainCall(root.tick).leaderPct + "%." : "")
+                        text: (root.currentCaptainCall.yourPct !== null ? "Your captain sits at " + root.currentCaptainCall.yourPct + "% of sampled elites. " : "") +
+                              (root.currentCaptainCall.leaderPct !== null ? "Consensus leader: " + root.currentCaptainCall.leaderPct + "%." : "")
                         color: root.dimForeground
                         font.family: root.contentFontFamily
                         font.pixelSize: Style.font.bodySmall
@@ -591,7 +608,7 @@ Panel {
                 }
             }
             Repeater {
-                model: Model.squadRows(root.tick)
+                model: root.currentSquadRows
                 delegate: Column {
                     spacing: 1
                     width: contentScroll.width
@@ -634,7 +651,8 @@ Panel {
                         wrapMode: Text.WordWrap
                         width: parent.width
                     }
-                    Row {
+                    Flow {
+                        width: parent.width
                         spacing: Style.space(4)
                         Repeater {
                             model: modelData.run
@@ -644,11 +662,12 @@ Panel {
                                 radius: 3
                                 color: "transparent"
                                 border.color: root.fdrColor(modelData.bucket)
+                                border.width: modelData.isDouble ? 2 : 1
                                 Text {
                                     id: runLabel
                                     anchors.centerIn: parent
                                     textFormat: Text.PlainText
-                                    text: modelData.opp + " " + (modelData.home ? "H" : "A") + " " + modelData.bucket
+                                    text: modelData.opp + " " + (modelData.home ? "H" : "A") + " " + modelData.bucket + (modelData.isDouble ? " ★" : "")
                                     color: root.fdrColor(modelData.bucket)
                                     font.family: root.contentFontFamily
                                     font.pixelSize: Style.font.caption
@@ -681,8 +700,8 @@ Panel {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: Model.priceWatchState(root.tick) === "ready"
-                          ? Model.priceWatch(root.tick).risers.length + " up · " + Model.priceWatch(root.tick).fallers.length + " down"
+                    text: Model.priceWatchState(root.dataVersion) === "ready"
+                          ? root.currentPriceWatch.risers.length + " up · " + root.currentPriceWatch.fallers.length + " down"
                           : ""
                     color: root.dimForeground
                     font.family: root.contentFontFamily
@@ -690,7 +709,7 @@ Panel {
                 }
             }
             Text {
-                visible: Model.priceWatchState(root.tick) === "loading"
+                visible: Model.priceWatchState(root.dataVersion) === "loading"
                 textFormat: Text.PlainText
                 text: "Loading prices…"
                 color: root.dimForeground
@@ -698,7 +717,7 @@ Panel {
                 font.pixelSize: Style.font.body
             }
             Text {
-                visible: Model.priceWatchState(root.tick) === "baseline"
+                visible: Model.priceWatchState(root.dataVersion) === "baseline"
                 textFormat: Text.PlainText
                 text: "Collecting baseline — price moves appear after the next data refresh."
                 color: root.dimForeground
@@ -708,7 +727,7 @@ Panel {
                 width: parent.width
             }
             Text {
-                visible: Model.priceWatchState(root.tick) === "ready" && Model.priceWatch(root.tick).risers.length === 0 && Model.priceWatch(root.tick).fallers.length === 0
+                visible: Model.priceWatchState(root.dataVersion) === "ready" && root.currentPriceWatch.risers.length === 0 && root.currentPriceWatch.fallers.length === 0
                 textFormat: Text.PlainText
                 text: "No notable price moves since yesterday."
                 color: root.dimForeground
@@ -718,7 +737,7 @@ Panel {
                 width: parent.width
             }
             Text {
-                visible: Model.priceWatch(root.tick).risers.length > 0
+                visible: root.currentPriceWatch.risers.length > 0
                 textFormat: Text.PlainText
                 text: "Rising"
                 color: root.dimForeground
@@ -727,7 +746,7 @@ Panel {
                 font.bold: true
             }
             Repeater {
-                model: Model.priceWatch(root.tick).risers
+                model: root.currentPriceWatch.risers
                 delegate: Text {
                     textFormat: Text.PlainText
                     text: "▲ " + modelData.playerName + (modelData.team !== "" ? " (" + modelData.team + ")" : "") + " " + modelData.cost + " — " + modelData.note
@@ -739,7 +758,7 @@ Panel {
                 }
             }
             Text {
-                visible: Model.priceWatch(root.tick).fallers.length > 0
+                visible: root.currentPriceWatch.fallers.length > 0
                 textFormat: Text.PlainText
                 text: "Falling"
                 color: root.dimForeground
@@ -748,7 +767,7 @@ Panel {
                 font.bold: true
             }
             Repeater {
-                model: Model.priceWatch(root.tick).fallers
+                model: root.currentPriceWatch.fallers
                 delegate: Text {
                     textFormat: Text.PlainText
                     text: "▼ " + modelData.playerName + (modelData.team !== "" ? " (" + modelData.team + ")" : "") + " " + modelData.cost + " — " + modelData.note
@@ -769,12 +788,12 @@ Panel {
             spacing: Style.space(6)
             width: parent.width
             PanelSectionHeader {
-                text: "Top Manager Insights (GW " + Model.analysisGameweek(root.tick) + ", sample " + Model.analysisSampleSize(root.tick) + ")"
+                text: "Top Manager Insights (GW " + Model.analysisGameweek(root.dataVersion) + ", sample " + Model.analysisSampleSize(root.dataVersion) + ")"
                 foreground: root.contentForeground
                 fontFamily: root.contentFontFamily
             }
             Text {
-                visible: Model.topManagerState(root.tick) === "loading"
+                visible: Model.topManagerState(root.dataVersion) === "loading"
                 textFormat: Text.PlainText
                 text: "Sampling top managers… (once daily, slowest on first run)"
                 color: root.dimForeground
@@ -782,15 +801,15 @@ Panel {
                 font.pixelSize: Style.font.body
             }
             Text {
-                visible: Model.analysisNote(root.tick) !== ""
+                visible: Model.analysisNote(root.dataVersion) !== ""
                 textFormat: Text.PlainText
-                text: Model.analysisNote(root.tick)
+                text: Model.analysisNote(root.dataVersion)
                 color: root.urgentColor
                 font.family: root.contentFontFamily
                 font.pixelSize: Style.font.bodySmall
             }
             Text {
-                visible: Model.topManagerState(root.tick) === "ready" && Model.consensusCaptains(root.tick).length > 0
+                visible: Model.topManagerState(root.dataVersion) === "ready" && Model.consensusCaptains(root.dataVersion).length > 0
                 textFormat: Text.PlainText
                 text: "Top managers are favouring as captain:"
                 color: root.dimForeground
@@ -799,7 +818,7 @@ Panel {
                 font.bold: true
             }
             Repeater {
-                model: Model.consensusCaptains(root.tick)
+                model: Model.consensusCaptains(root.dataVersion)
                 delegate: Column {
                     width: contentScroll.width
                     spacing: 2
@@ -828,7 +847,7 @@ Panel {
                 }
             }
             Text {
-                visible: Model.eliteDifferentialsIn(root.tick).length > 0
+                visible: Model.eliteDifferentialsIn(root.dataVersion).length > 0
                 textFormat: Text.PlainText
                 text: "Elites own these far above the public (transfer-in candidates):"
                 color: root.dimForeground
@@ -837,7 +856,7 @@ Panel {
                 font.bold: true
             }
             Repeater {
-                model: Model.eliteDifferentialsIn(root.tick)
+                model: Model.eliteDifferentialsIn(root.dataVersion)
                 delegate: Column {
                     width: contentScroll.width
                     spacing: 2
@@ -866,7 +885,7 @@ Panel {
                 }
             }
             Text {
-                visible: Model.topManagerState(root.tick) === "ready" && !Model.hasOwnSquad(root.tick)
+                visible: Model.topManagerState(root.dataVersion) === "ready" && !Model.hasOwnSquad(root.dataVersion)
                 textFormat: Text.PlainText
                 text: "Set your Team ID in Settings to see which of your players the elites are fading."
                 color: root.dimForeground
@@ -876,7 +895,7 @@ Panel {
                 width: parent.width
             }
             Text {
-                visible: Model.hasOwnSquad(root.tick) && Model.eliteDifferentialsOut(root.tick).length > 0
+                visible: Model.hasOwnSquad(root.dataVersion) && Model.eliteDifferentialsOut(root.dataVersion).length > 0
                 textFormat: Text.PlainText
                 text: "Elites are fading these that you own (transfer-out candidates):"
                 color: root.dimForeground
@@ -885,7 +904,7 @@ Panel {
                 font.bold: true
             }
             Repeater {
-                model: Model.eliteDifferentialsOut(root.tick)
+                model: Model.eliteDifferentialsOut(root.dataVersion)
                 delegate: Text {
                     textFormat: Text.PlainText
                     text: modelData.playerName + " — " + modelData.topOwnershipPct + "% top-N vs " + modelData.globalOwnershipPct + "% global"
@@ -897,7 +916,7 @@ Panel {
                 }
             }
             Text {
-                visible: Model.hasOwnSquad(root.tick) && Model.topManagerState(root.tick) === "ready" && Model.eliteDifferentialsOut(root.tick).length === 0
+                visible: Model.hasOwnSquad(root.dataVersion) && Model.topManagerState(root.dataVersion) === "ready" && Model.eliteDifferentialsOut(root.dataVersion).length === 0
                 textFormat: Text.PlainText
                 text: "None of your players are being faded by the elites."
                 color: root.dimForeground
@@ -907,7 +926,7 @@ Panel {
                 width: parent.width
             }
             Text {
-                visible: Model.trendRowsIn(root.tick).length > 0 || Model.trendRowsOut(root.tick).length > 0
+                visible: Model.trendRowsIn(root.dataVersion).length > 0 || Model.trendRowsOut(root.dataVersion).length > 0
                 textFormat: Text.PlainText
                 text: "Week-over-week among elites (soft signal):"
                 color: root.dimForeground
@@ -916,7 +935,7 @@ Panel {
                 font.bold: true
             }
             Repeater {
-                model: Model.trendRowsIn(root.tick)
+                model: Model.trendRowsIn(root.dataVersion)
                 delegate: Text {
                     textFormat: Text.PlainText
                     text: "▲ " + modelData.playerName + " (+" + modelData.delta + " squads, " + modelData.currPct + "%)"
@@ -926,7 +945,7 @@ Panel {
                 }
             }
             Repeater {
-                model: Model.trendRowsOut(root.tick)
+                model: Model.trendRowsOut(root.dataVersion)
                 delegate: Text {
                     textFormat: Text.PlainText
                     text: "▼ " + modelData.playerName + " (" + modelData.delta + " squads, " + modelData.currPct + "%)"
@@ -948,7 +967,7 @@ Panel {
                 fontFamily: root.contentFontFamily
             }
             Text {
-                visible: Model.transferDigestState(root.tick) === "need-id"
+                visible: Model.transferDigestState(root.dataVersion) === "need-id"
                 textFormat: Text.PlainText
                 text: "Set your Team ID in Settings to judge your transfers against the elites."
                 color: root.dimForeground
@@ -958,7 +977,7 @@ Panel {
                 width: parent.width
             }
             Text {
-                visible: Model.transferDigestState(root.tick) === "loading"
+                visible: Model.transferDigestState(root.dataVersion) === "loading"
                 textFormat: Text.PlainText
                 text: "Loading transfers…"
                 color: root.dimForeground
@@ -966,7 +985,7 @@ Panel {
                 font.pixelSize: Style.font.body
             }
             Text {
-                visible: Model.transferDigestState(root.tick) === "ready" && Model.transferDigest(root.tick).moves.length === 0
+                visible: Model.transferDigestState(root.dataVersion) === "ready" && root.currentTransferDigest.moves.length === 0
                 textFormat: Text.PlainText
                 text: "No transfers made this gameweek yet."
                 color: root.dimForeground
@@ -974,7 +993,7 @@ Panel {
                 font.pixelSize: Style.font.body
             }
             Repeater {
-                model: Model.transferDigest(root.tick).moves
+                model: root.currentTransferDigest.moves
                 delegate: Column {
                     spacing: 2
                     width: contentScroll.width
@@ -1025,8 +1044,8 @@ Panel {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
-                        text: Model.chipState(root.tick) === "ready"
-                              ? Model.chipStatus(root.tick).filter(function (c) { return !c.used }).length + " left"
+                        text: Model.chipState(root.dataVersion) === "ready"
+                              ? root.currentChipStatus.filter(function (c) { return !c.used }).length + " left"
                               : ""
                         color: root.dimForeground
                         font.family: root.contentFontFamily
@@ -1034,7 +1053,7 @@ Panel {
                     }
                 }
                 Text {
-                    visible: Model.chipState(root.tick) === "need-id"
+                    visible: Model.chipState(root.dataVersion) === "need-id"
                     textFormat: Text.PlainText
                     text: "Set your Team ID in Settings to track chip usage."
                     color: root.dimForeground
@@ -1042,7 +1061,7 @@ Panel {
                     font.pixelSize: Style.font.body
                 }
                 Text {
-                    visible: Model.chipState(root.tick) === "loading"
+                    visible: Model.chipState(root.dataVersion) === "loading"
                     textFormat: Text.PlainText
                     text: "Loading chips…"
                     color: root.dimForeground
@@ -1050,7 +1069,7 @@ Panel {
                     font.pixelSize: Style.font.body
                 }
                 Repeater {
-                    model: Model.chipStatus(root.tick)
+                    model: root.currentChipStatus
                     delegate: Item {
                         width: contentScroll.width
                         height: Math.max(chipName.implicitHeight, chipState.implicitHeight)
@@ -1070,8 +1089,8 @@ Panel {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             textFormat: Text.PlainText
-                            text: modelData.used && modelData.usedEvent !== null ? "USED GW" + modelData.usedEvent : "READY"
-                            color: modelData.used ? root.dimForeground : root.contentForeground
+                            text: modelData.statusText
+                            color: modelData.used ? root.dimForeground : (modelData.statusText.indexOf("expires") !== -1 ? root.urgentColor : root.contentForeground)
                             font.family: root.contentFontFamily
                             font.pixelSize: Style.font.caption
                             font.bold: !modelData.used
@@ -1085,7 +1104,7 @@ Panel {
                 fontFamily: root.contentFontFamily
             }
             Text {
-                visible: Model.squadState(root.tick) !== "ready"
+                visible: Model.squadState(root.dataVersion) !== "ready"
                 textFormat: Text.PlainText
                 text: "Set your Team ID to compare your squad against the market."
                 color: root.dimForeground
@@ -1095,7 +1114,7 @@ Panel {
                 width: parent.width
             }
             Text {
-                visible: Model.squadState(root.tick) === "ready" && Model.transferIdeas(root.tick).sells.length === 0 && Model.transferIdeas(root.tick).buys.length === 0
+                visible: Model.squadState(root.dataVersion) === "ready" && root.currentTransferIdeas.sells.length === 0 && root.currentTransferIdeas.buys.length === 0
                 textFormat: Text.PlainText
                 text: "No obvious moves — nothing in your squad is flagged and no clear value upgrade stands out."
                 color: root.dimForeground
@@ -1105,7 +1124,7 @@ Panel {
                 width: parent.width
             }
             Text {
-                visible: Model.transferIdeas(root.tick).sells.length > 0
+                visible: root.currentTransferIdeas.sells.length > 0
                 textFormat: Text.PlainText
                 text: "Consider selling"
                 color: root.dimForeground
@@ -1114,7 +1133,7 @@ Panel {
                 font.bold: true
             }
             Repeater {
-                model: Model.transferIdeas(root.tick).sells
+                model: root.currentTransferIdeas.sells
                 delegate: Column {
                     spacing: 1
                     width: contentScroll.width
@@ -1137,16 +1156,16 @@ Panel {
                 }
             }
             Text {
-                visible: Model.transferIdeas(root.tick).buys.length > 0
+                visible: root.currentTransferIdeas.buys.length > 0
                 textFormat: Text.PlainText
-                text: "Value targets (short in this position)"
+                text: root.currentTransferIdeas.sells.length > 0 ? "Replacement targets" : "Market upgrades"
                 color: root.dimForeground
                 font.family: root.contentFontFamily
                 font.pixelSize: Style.font.bodySmall
                 font.bold: true
             }
             Repeater {
-                model: Model.transferIdeas(root.tick).buys
+                model: root.currentTransferIdeas.buys
                 delegate: Column {
                     spacing: 1
                     width: contentScroll.width
@@ -1174,7 +1193,7 @@ Panel {
                 fontFamily: root.contentFontFamily
             }
             Text {
-                visible: Model.fixturePlanState(root.tick) === "loading"
+                visible: Model.fixturePlanState(root.dataVersion) === "loading"
                 textFormat: Text.PlainText
                 text: "Loading fixtures…"
                 color: root.dimForeground
@@ -1182,7 +1201,7 @@ Panel {
                 font.pixelSize: Style.font.body
             }
             Text {
-                visible: Model.fixturePlanState(root.tick) === "ready" && Model.fixturePlan(root.tick).length === 0
+                visible: Model.fixturePlanState(root.dataVersion) === "ready" && root.currentFixturePlan.length === 0
                 textFormat: Text.PlainText
                 text: "No blanks or doubles in the next 6 gameweeks — every team plays once."
                 color: root.dimForeground
@@ -1193,7 +1212,7 @@ Panel {
             }
             // Chip timing, derived from the doubles you actually own players in.
             Rectangle {
-                visible: Model.chipAdvice(root.tick).benchBoost !== null || Model.chipAdvice(root.tick).tripleCaptain !== null
+                visible: root.currentChipAdvice.benchBoost !== null || root.currentChipAdvice.tripleCaptain !== null
                 width: parent.width
                 height: chipAdviceInner.height + Style.space(12)
                 color: "transparent"
@@ -1217,11 +1236,11 @@ Panel {
                     }
                     Text {
                         textFormat: Text.PlainText
-                        text: (Model.chipAdvice(root.tick).benchBoost !== null
-                              ? "Bench Boost / Triple Captain look strongest in GW" + Model.chipAdvice(root.tick).benchBoost.gw + " (" + Model.chipAdvice(root.tick).benchBoost.teams + " of your teams play twice). "
+                        text: (root.currentChipAdvice.benchBoost !== null
+                              ? "Bench Boost looks strongest in GW" + root.currentChipAdvice.benchBoost.gw + " (" + root.currentChipAdvice.benchBoost.players + " of your 15 play twice). "
                               : "") +
-                              (Model.chipAdvice(root.tick).tripleCaptain !== null && Model.chipAdvice(root.tick).tripleCaptain.gw !== Model.chipAdvice(root.tick).benchBoost.gw
-                              ? "Triple Captain also favours GW" + Model.chipAdvice(root.tick).tripleCaptain.gw + "."
+                              (root.currentChipAdvice.tripleCaptain !== null
+                              ? "Triple Captain favours GW" + root.currentChipAdvice.tripleCaptain.gw + " (" + root.currentChipAdvice.tripleCaptain.playerName + ")."
                               : "")
                         color: root.contentForeground
                         font.family: root.contentFontFamily
@@ -1233,7 +1252,7 @@ Panel {
                 }
             }
             Repeater {
-                model: Model.fixturePlan(root.tick)
+                model: root.currentFixturePlan
                 delegate: Column {
                     spacing: 2
                     width: contentScroll.width

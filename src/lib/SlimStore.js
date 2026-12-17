@@ -78,7 +78,19 @@ function slimBootstrap(data) {
             chance_of_playing_this_round: el.chance_of_playing_this_round === undefined ? null : el.chance_of_playing_this_round
         })
     }
-    return { events: events, teams: teams, elements: elements }
+    var chips = []
+    var rawChips = data.chips || []
+    for (var c = 0; c < rawChips.length; c++) {
+        var ch = rawChips[c]
+        if (!ch || !ch.name) continue
+        chips.push({
+            id: ch.id,
+            name: ch.name,
+            start_event: ch.start_event,
+            stop_event: ch.stop_event
+        })
+    }
+    return { events: events, teams: teams, elements: elements, chips: chips }
 }
 
 function slimFixtures(data) {
@@ -88,10 +100,15 @@ function slimFixtures(data) {
     for (var i = 0; i < list.length; i++) {
         var f = list[i]
         out.push({
+            id: f.id,
             event: f.event,
             team_h: f.team_h,
             team_a: f.team_a,
+            team_h_difficulty: f.team_h_difficulty !== undefined ? f.team_h_difficulty : null,
+            team_a_difficulty: f.team_a_difficulty !== undefined ? f.team_a_difficulty : null,
+            started: !!f.started,
             finished: !!f.finished,
+            finished_provisional: !!f.finished_provisional,
             kickoff: f.kickoff || null,
             kickoff_time: f.kickoff_time || null
         })
