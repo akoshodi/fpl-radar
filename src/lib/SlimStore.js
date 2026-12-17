@@ -174,6 +174,32 @@ function slimLive(data, gameweek) {
     return { gameweek: gameweek, rows: rows }
 }
 
+function slimEntry(data) {
+    if (!data) return null
+    var rawClassic = (data.leagues && data.leagues.classic) || data.classicLeagues || []
+    var leagues = []
+    for (var i = 0; i < rawClassic.length; i++) {
+        var lg = rawClassic[i]
+        if (!lg || lg.id === undefined) continue
+        leagues.push({
+            id: lg.id,
+            name: lg.name || ("League " + lg.id),
+            entry_rank: lg.entry_rank !== undefined ? lg.entry_rank : null,
+            entry_last_rank: lg.entry_last_rank !== undefined ? lg.entry_last_rank : null,
+            league_type: lg.league_type || ""
+        })
+    }
+    return {
+        id: data.id,
+        name: data.name || "",
+        last_deadline_bank: data.last_deadline_bank !== undefined ? Number(data.last_deadline_bank) : null,
+        last_deadline_value: data.last_deadline_value !== undefined ? Number(data.last_deadline_value) : null,
+        summary_overall_points: data.summary_overall_points !== undefined ? Number(data.summary_overall_points) : null,
+        summary_overall_rank: data.summary_overall_rank !== undefined ? Number(data.summary_overall_rank) : null,
+        classicLeagues: leagues
+    }
+}
+
 function _pick(a, b) {
     if (a !== undefined && a !== null) return a
     return (b === undefined || b === null) ? 3 : b
@@ -206,6 +232,8 @@ function snapshot(state) {
         ownPicks: cache.ownPicks ? cache.ownPicks.data : null,
         ownPicksFetchedAt: cache.ownPicks ? cache.ownPicks.fetchedAt : 0,
         ownPicksGameweek: cache.ownPicks ? cache.ownPicks.gameweek : null,
+        entry: slimEntry(cache.entry ? cache.entry.data : null),
+        entryFetchedAt: cache.entry ? cache.entry.fetchedAt : 0,
         entryHistory: cache.entryHistory ? cache.entryHistory.data : null,
         entryHistoryFetchedAt: cache.entryHistory ? cache.entryHistory.fetchedAt : 0,
         entryTransfers: cache.entryTransfers ? cache.entryTransfers.data : null,
@@ -225,6 +253,7 @@ function restore(snap) {
         fixtures: null,
         liveEvent: null,
         ownPicks: null,
+        entry: null,
         entryHistory: null,
         entryTransfers: null,
         topManagerAnalysis: snap.analysis || null
@@ -234,6 +263,7 @@ function restore(snap) {
     if (snap.fixtures) cache.fixtures = { data: snap.fixtures, fetchedAt: snap.fixturesFetchedAt || 0 }
     if (snap.live) cache.liveEvent = { slim: snap.live, data: null, fetchedAt: snap.liveFetchedAt || 0, gameweek: snap.live.gameweek }
     if (snap.ownPicks) cache.ownPicks = { data: snap.ownPicks, fetchedAt: snap.ownPicksFetchedAt || 0, gameweek: snap.ownPicksGameweek, entryId: null }
+    if (snap.entry) cache.entry = { data: snap.entry, fetchedAt: snap.entryFetchedAt || 0, entryId: null }
     if (snap.entryHistory) cache.entryHistory = { data: snap.entryHistory, fetchedAt: snap.entryHistoryFetchedAt || 0, entryId: null }
     if (snap.entryTransfers) cache.entryTransfers = { data: snap.entryTransfers, fetchedAt: snap.entryTransfersFetchedAt || 0, entryId: null }
     return { settings: snap.settings || null, cache: cache, form: snap.form || {} }

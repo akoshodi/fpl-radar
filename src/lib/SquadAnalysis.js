@@ -401,6 +401,9 @@ function transferIdeas(bootstrap, fixtures, ownedRows, options) {
     var median = values.length ? values[Math.floor(values.length / 2)] : 0
     var floor = median * 0.45
     var sellPositions = {}
+    var maxBudgetByPos = {}
+    var bestSellByPos = {}
+    var bank = (options.bank !== null && options.bank !== undefined) ? Number(options.bank) : null
     for (var s = 0; s < ownedRows.length; s++) {
         var row = ownedRows[s]
         var reasons = []
@@ -426,12 +429,20 @@ function transferIdeas(bootstrap, fixtures, ownedRows, options) {
         if (!reasons.length) continue
         if (row.cardRisk) reasons.push(row.cardRisk + " (1 from ban)")
         sellPositions[row.position] = true
+        if (bank !== null) {
+            var budget = Number(row.nowCost || 0) + bank
+            if (maxBudgetByPos[row.position] === undefined || budget > maxBudgetByPos[row.position]) {
+                maxBudgetByPos[row.position] = budget
+                bestSellByPos[row.position] = row
+            }
+        }
         out.sells.push({
             element: row.element,
             playerName: row.playerName,
             team: row.team,
             position: row.position,
             cost: row.cost,
+            nowCost: row.nowCost,
             reason: reasons.join(" · ")
         })
     }
@@ -458,6 +469,7 @@ function transferIdeas(bootstrap, fixtures, ownedRows, options) {
         var p = _posOf(el)
         if (targetPositions.indexOf(p) === -1) continue
         if ((ownedTeams[el.team] || 0) >= 3) continue
+        if (maxBudgetByPos[p] !== undefined && Number(el.now_cost || 0) > maxBudgetByPos[p]) continue
         var total = Number(el.total_points || 0)
         if (total <= 0) continue
         // Filter out cameo / heavy rotation players once season has enough games.
@@ -502,6 +514,7 @@ function transferIdeas(bootstrap, fixtures, ownedRows, options) {
         if (reg && reg.type === "under") reasonParts.push("due returns")
         reasonParts.push("next 4 FDR " + avgFdr.toFixed(1))
         if (run.length && run[0].bucket <= 2) reasonParts.unshift("easy vs " + run[0].opp)
+        if (bestSellByPos[p]) reasonParts.unshift("for " + bestSellByPos[p].playerName)
         if (elitePct !== null && elitePct - globalPct >= 15) reasonParts.push("elite +" + Math.round(elitePct - globalPct) + "%")
         candidates.push({
             element: el.id,
@@ -596,4 +609,117 @@ function captainCall(ownPicks, consensusCaptains, eliteByElement) {
         out.verdict = "differential captain (rank upside, higher risk)"
     }
     return out
+}
+
+// Pre-deadline captaincy matrix: rank your own fit squad players for the
+// upcoming gameweek using Attacking FDR, home advantage, DGW bonus, xGI/90,
+// penalty duty, form, and official ep_next.
+function captainMatrix(bootstrap, fixtures, ownPicks, targetGw, limit) {
+    limit = Math.max(1, limit || 3)
+    if (!bootstrap || !ownPicks || !ownPicks.picks || targetGw === null || targetGw === undefined) return []
+    var els = _indexElements(bootstrap)
+    var tms = _indexTeams(bootstrap)
+    var list = _indexFixtures(fixtures)
+    var bounds = _strengthBounds(bootstrap)
+    var gw = Number(targetGw)
+
+    var candidates = []
+    for (var i = 0; i < ownPicks.picks.length; i++) {
+        var pk = ownPicks.picks[i]
+        var el = els[pk.element]
+        if (!el) continue
+        var pos = _posOf(el)
+        if (pos === "GK") continue
+        if (el.status && el.status !== "a") {
+            var ch = el.chance_of_playing_this_round
+            if (ch === null || ch === undefined || ch < 75) continue
+        }
+        // Collect this player's fixture(s) in targetGw
+        var matches = []
+        for (var f = 0; f < list.length; f++) {
+            var fx = list[f]
+            if (!fx || fx.event !== gw || fx.finished) continue
+            if (fx.team_h === el.team || fx.team_a === el.team) matches.push(fx)
+        }
+        if (!matches.length) continue
+
+        var attacking = _isAttackingPos(pos)
+        var fxScore = 0
+        var fxLabels = []
+        var bestBucket = 5
+        for (var m = 0; m < matches.length; m++) {
+            var mx = matches[m]
+            var isHome = mx.team_h === el.team
+            var opp = tms[isHome ? mx.team_a : mx.team_h] || {}
+            var fdr = _fixtureFdr(mx, opp, isHome, attacking, bounds)
+            var b = _fdrBucket(fdr)
+            if (b < bestBucket) bestBucket = b
+            fxScore += (5.5 - fdr) * 1.4 + (isHome ? 0.5 : 0)
+            fxLabels.push((opp.short_name || "?") + (isHome ? " (H)" : " (A)"))
+        }
+        var isDouble = matches.length >= 2
+        if (isDouble) fxScore *= 1.15
+
+        var xgi90 = Number(el.expected_goal_involvements_per_90 || 0)
+        var form = parseFloat(el.form) || 0
+        var epNext = Number(el.ep_next || 0)
+        var isPen = el.penalties_order === 1
+
+        var score = fxScore
+            + (xgi90 > 0 ? xgi90 * 4.5 : form * 0.45)
+            + (form * 0.3)
+            + (epNext * 0.35)
+            + (isPen ? 0.8 : 0)
+            + (attacking ? 0.6 : 0)
+
+        var bits = []
+        if (isDouble) bits.push("DGW")
+        if (isPen) bits.push("PEN")
+        if (xgi90 >= 0.25) bits.push("xGI " + xgi90.toFixed(2) + "/90")
+        if (form > 0) bits.push("form " + form.toFixed(1))
+
+        candidates.push({
+            element: el.id,
+            playerName: el.web_name,
+            team: (tms[el.team] || {}).short_name || "",
+            fixtureText: fxLabels.join(" + "),
+            fdrBucket: bestBucket,
+            isDouble: isDouble,
+            isPen: isPen,
+            score: Math.round(score * 10) / 10,
+            reason: bits.join(" · ")
+        })
+    }
+    candidates.sort(function (a, b) { return b.score - a.score })
+    return candidates.slice(0, limit)
+}
+
+// Estimate saved Free Transfers (1–5) from /entry/{id}/history/.
+// Under 2024/25+ FPL rules, Wildcard and Free Hit retain saved FTs.
+function estimateFreeTransfers(entryHistory) {
+    if (!entryHistory || !entryHistory.current || !entryHistory.current.length) return null
+    var chipByGw = {}
+    var chips = entryHistory.chips || []
+    for (var c = 0; c < chips.length; c++) {
+        if (chips[c] && chips[c].event) chipByGw[chips[c].event] = chips[c].name
+    }
+    var cur = entryHistory.current
+    var ft = 0
+    for (var i = 0; i < cur.length; i++) {
+        var ev = cur[i]
+        if (!ev) continue
+        if (i === 0) {
+            ft = 1  // after GW1, manager enters GW2 with 1 FT
+            continue
+        }
+        var chip = chipByGw[ev.event]
+        if (chip === "wildcard" || chip === "freehit") {
+            // Saved FTs are retained unchanged
+            continue
+        }
+        var spent = Number(ev.event_transfers || 0)
+        ft = Math.max(0, ft - spent)
+        ft = Math.min(5, ft + 1)
+    }
+    return Math.max(1, Math.min(5, ft))
 }

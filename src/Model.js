@@ -115,6 +115,7 @@ function restoreSnapshot(jsonOrObj) {
     // so a snapshot of the same team isn't treated as another team's.
     var eid = state.settings.entryId
     if (eid && state.cache.ownPicks) state.cache.ownPicks.entryId = eid
+    if (eid && state.cache.entry) state.cache.entry.entryId = eid
     if (eid && state.cache.entryHistory) state.cache.entryHistory.entryId = eid
     if (eid && state.cache.entryTransfers) state.cache.entryTransfers.entryId = eid
     state.form = restored.form || {}
@@ -762,11 +763,62 @@ function playerFixtureRun(teamId, n) {
     return Squad.fixtureRun(_bootstrapData(), _fixturesData(), teamId, displayGameweek(), n || 5)
 }
 
+function entryBank() {
+    var en = state.cache.entry
+    if (en && en.data && en.data.last_deadline_bank !== null && en.data.last_deadline_bank !== undefined) {
+        return Number(en.data.last_deadline_bank)
+    }
+    var op = state.cache.ownPicks
+    if (op && op.data && op.data.entry_history && typeof op.data.entry_history.bank === "number") {
+        return op.data.entry_history.bank
+    }
+    return null
+}
+
+function estimatedFreeTransfers() {
+    var eh = state.cache.entryHistory
+    if (!eh || !eh.data) return null
+    return Squad.estimateFreeTransfers(eh.data)
+}
+
+function budgetSummaryText() {
+    var parts = []
+    var b = entryBank()
+    if (b !== null) parts.push("Bank " + formatCost(b))
+    var ft = estimatedFreeTransfers()
+    if (ft !== null) parts.push("~" + ft + " FT")
+    return parts.join(" · ")
+}
+
+function miniLeagues() {
+    var en = state.cache.entry
+    if (!en || !en.data || !en.data.classicLeagues) return []
+    var raw = en.data.classicLeagues
+    var priv = []
+    for (var i = 0; i < raw.length; i++) {
+        var lg = raw[i]
+        if (!lg || lg.league_type !== "x") continue
+        var rank = lg.entry_rank
+        var last = lg.entry_last_rank
+        var move = (rank !== null && last !== null && last > 0) ? (last - rank) : 0
+        var moveText = move > 0 ? ("▲" + move) : (move < 0 ? ("▼" + Math.abs(move)) : "–")
+        priv.push({
+            id: lg.id,
+            name: lg.name,
+            rank: rank,
+            move: move,
+            moveText: moveText
+        })
+    }
+    return priv.slice(0, 6)
+}
+
 function transferIdeas() {
     return Squad.transferIdeas(_bootstrapData(), _fixturesData(), squadRows(), {
         limit: 5,
         fromGw: displayGameweek(),
-        eliteByElement: eliteOwnershipByElement()
+        eliteByElement: eliteOwnershipByElement(),
+        bank: entryBank()
     })
 }
 
@@ -776,6 +828,23 @@ function chipAdvice() {
 
 function captainCall() {
     return Squad.captainCall(_ownPicksData(), consensusCaptains(), eliteOwnershipByElement())
+}
+
+function captainMatrix() {
+    var nxt = nextEvent()
+    var targetGw = nxt ? nxt.id : displayGameweek()
+    return Squad.captainMatrix(_bootstrapData(), _fixturesData(), _ownPicksData(), targetGw, 3)
+}
+
+function nextGameweekNumber() {
+    var nxt = nextEvent()
+    return nxt ? nxt.id : displayGameweek()
+}
+
+function fixtureSwings() {
+    var nxt = nextEvent()
+    var fromGw = nxt ? nxt.id : displayGameweek()
+    return Planner.fixtureSwings(_fixturesData(), _bootstrapData(), fromGw)
 }
 
 // Rolling form summary for a player: last-N points, xGI sum, minutes.
@@ -1082,8 +1151,38 @@ function needsLiveRefresh() {
     return !_isFresh(le, TTL_MS.liveEvent)
 }
 
+function needsEntryRefresh() {
+    if (!state.settings.entryId) return false
+    var en = state.cache.entry
+    if (!en || !en.data) return true
+    if (en.entryId !== state.settings.entryId) return true
+    return !_isFresh(en, TTL_MS.entry)
+}
+
+function refreshEntryIfDue() {
+    if (!needsEntryRefresh()) return
+    var entryId = state.settings.entryId
+    try {
+        Api.fetchEntry(
+            entryId,
+            function (data) {
+                state.cache.entry = { data: Slim.slimEntry(data), fetchedAt: _now(), entryId: entryId }
+                state.lastError = null
+                persist()
+            },
+            function (err) {
+                state.lastError = String(err)
+                persist()
+            }
+        )
+    } catch (e) {
+        state.lastError = String(e)
+    }
+}
+
 function refreshAll() {
     refreshBootstrapIfDue()
+    refreshEntryIfDue()
     refreshOwnPicksIfDue()
     refreshLiveIfDue()
     refreshEntryHistoryIfDue()

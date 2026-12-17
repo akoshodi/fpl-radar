@@ -54,6 +54,10 @@ Panel {
     readonly property var currentLiveBreakdown: Model.liveBreakdown(root.dataVersion)
     readonly property string currentLiveHeroSubline: Model.liveHeroSubline(root.dataVersion)
     readonly property var currentEoImpact: Model.eoImpact(root.dataVersion)
+    readonly property var currentMiniLeagues: Model.miniLeagues(root.dataVersion)
+    readonly property var currentCaptainMatrix: Model.captainMatrix(root.dataVersion)
+    readonly property var currentFixtureSwings: Model.fixtureSwings(root.dataVersion)
+    readonly property string currentBudgetSummary: Model.budgetSummaryText(root.dataVersion)
     Timer {
         interval: 1000
         running: opened
@@ -552,6 +556,49 @@ Panel {
                     }
                 }
             }
+
+            // Mini-Leagues strip (private classic leagues from /entry/{id}/)
+            Column {
+                visible: root.view === "team" && root.currentMiniLeagues.length > 0
+                spacing: Style.space(6)
+                width: parent.width
+                PanelSectionHeader {
+                    text: "Mini-Leagues"
+                    foreground: root.contentForeground
+                    fontFamily: root.contentFontFamily
+                }
+                Repeater {
+                    model: root.currentMiniLeagues
+                    delegate: Item {
+                        width: contentScroll.width
+                        height: Math.max(lgName.implicitHeight, lgRank.implicitHeight)
+                        Text {
+                            id: lgName
+                            anchors.left: parent.left
+                            anchors.right: lgRank.left
+                            anchors.rightMargin: Style.space(8)
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: modelData.name
+                            elide: Text.ElideRight
+                            color: root.contentForeground
+                            font.family: root.contentFontFamily
+                            font.pixelSize: Style.font.body
+                        }
+                        Text {
+                            id: lgRank
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
+                            text: (modelData.rank !== null ? "#" + modelData.rank : "—") + " " + modelData.moveText
+                            color: modelData.move > 0 ? "#3fb950" : (modelData.move < 0 ? root.urgentColor : root.dimForeground)
+                            font.family: root.contentFontFamily
+                            font.pixelSize: Style.font.caption
+                            font.bold: true
+                        }
+                    }
+                }
+            }
         }
 
         // --- Squad view: the decision screen. Per-player points, value,
@@ -644,6 +691,34 @@ Panel {
                         font.pixelSize: Style.font.bodySmall
                         wrapMode: Text.WordWrap
                         width: parent.width
+                    }
+                }
+            }
+            // Pre-deadline Captaincy Matrix: top 3 fit picks from your squad for next GW.
+            Column {
+                visible: root.currentCaptainMatrix.length > 0
+                spacing: 3
+                width: parent.width
+                Text {
+                    textFormat: Text.PlainText
+                    text: "Next GW" + (Model.nextGameweekNumber(root.dataVersion) || "") + " captain picks (your squad):"
+                    color: root.dimForeground
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                }
+                Repeater {
+                    model: root.currentCaptainMatrix
+                    delegate: Text {
+                        textFormat: Text.PlainText
+                        text: (index + 1) + ". " + modelData.playerName + " (" + modelData.team + ") vs " + modelData.fixtureText +
+                              (modelData.reason !== "" ? " · " + modelData.reason : "")
+                        color: index === 0 ? root.fdrColor(modelData.fdrBucket) : root.contentForeground
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: index === 0
+                        wrapMode: Text.WordWrap
+                        width: contentScroll.width
                     }
                 }
             }
@@ -1191,10 +1266,27 @@ Panel {
                     }
                 }
             }
-            PanelSectionHeader {
-                text: "Transfer Ideas"
-                foreground: root.contentForeground
-                fontFamily: root.contentFontFamily
+            Item {
+                width: parent.width
+                height: Math.max(transferIdeasHeader.implicitHeight, transferBudgetMeta.implicitHeight)
+                PanelSectionHeader {
+                    id: transferIdeasHeader
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Transfer Ideas"
+                    foreground: root.contentForeground
+                    fontFamily: root.contentFontFamily
+                }
+                Text {
+                    id: transferBudgetMeta
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
+                    text: root.currentBudgetSummary
+                    color: root.dimForeground
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+                }
             }
             Text {
                 visible: Model.squadState(root.dataVersion) !== "ready"
@@ -1278,6 +1370,60 @@ Panel {
                         wrapMode: Text.WordWrap
                         width: parent.width
                     }
+                }
+            }
+            Column {
+                visible: root.currentFixtureSwings.easiest.length > 0
+                spacing: Style.space(4)
+                width: parent.width
+                PanelSectionHeader {
+                    text: "Fixture Swing Radar"
+                    foreground: root.contentForeground
+                    fontFamily: root.contentFontFamily
+                }
+                Text {
+                    textFormat: Text.PlainText
+                    text: "Easiest next 4 GWs:"
+                    color: root.dimForeground
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    font.bold: true
+                }
+                Repeater {
+                    model: root.currentFixtureSwings.easiest
+                    delegate: Text {
+                        textFormat: Text.PlainText
+                        text: modelData.team + " (" + modelData.avg4 + " FDR) — " + modelData.runText + (modelData.matches4 > 4 ? " ★DGW" : "")
+                        color: "#3fb950"
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.bodySmall
+                        wrapMode: Text.WordWrap
+                        width: contentScroll.width
+                    }
+                }
+                Text {
+                    visible: root.currentFixtureSwings.swingingIn.length > 0
+                    textFormat: Text.PlainText
+                    text: "Turning easier in 3 GWs: " + root.currentFixtureSwings.swingingIn.map(function (r) {
+                        return r.team + " (" + r.avgEarly + "→" + r.avgLate + ")"
+                    }).join(", ")
+                    color: root.contentForeground
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    wrapMode: Text.WordWrap
+                    width: parent.width
+                }
+                Text {
+                    visible: root.currentFixtureSwings.swingingOut.length > 0
+                    textFormat: Text.PlainText
+                    text: "Turning tougher in 3 GWs: " + root.currentFixtureSwings.swingingOut.map(function (r) {
+                        return r.team + " (" + r.avgEarly + "→" + r.avgLate + ")"
+                    }).join(", ")
+                    color: "#f0883e"
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    wrapMode: Text.WordWrap
+                    width: parent.width
                 }
             }
             PanelSectionHeader {
@@ -1457,6 +1603,33 @@ Panel {
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.bodySmall
                     anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+            Text {
+                visible: root.currentMiniLeagues.length > 0
+                textFormat: Text.PlainText
+                text: "Quick-pick benchmark league:"
+                color: root.dimForeground
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+            }
+            Flow {
+                visible: root.currentMiniLeagues.length > 0
+                width: parent.width
+                spacing: Style.space(6)
+                Button {
+                    text: "Overall (314)"
+                    selected: root.leagueField === "314"
+                    onClicked: { root.leagueField = "314"; root.saveSettings() }
+                }
+                Repeater {
+                    model: root.currentMiniLeagues
+                    delegate: Button {
+                        text: modelData.name
+                        selected: root.leagueField === String(modelData.id)
+                        onClicked: { root.leagueField = String(modelData.id); root.saveSettings() }
+                    }
                 }
             }
             Text {
